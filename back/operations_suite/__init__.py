@@ -1,0 +1,1 @@
+default_app_config = "operations_suite.apps.OperationsSuiteConfig"

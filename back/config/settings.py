@@ -33,6 +33,7 @@ INSTALLED_APPS = [
     "inspections",
     "maintenance",
     "operational_reports",
+    "operations_suite",
 ]
 
 MIDDLEWARE = [

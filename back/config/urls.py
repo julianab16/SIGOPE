@@ -16,6 +16,7 @@ urlpatterns = [
     path("api/inspections/", include("inspections.urls")),
     path("api/", include("operational_reports.urls")),
     path("api/maintenance/", include("maintenance.urls")),
+    path("api/suite/", include("operations_suite.urls")),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
 ]

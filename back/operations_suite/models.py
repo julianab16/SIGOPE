@@ -65,7 +65,7 @@ class SystemParameter(models.Model):
 
 
 class NewsTypeCatalog(models.Model):
-    code = models.SlugField("código", max_length=40, unique=True)
+    code = models.SlugField("código", max_length=30, unique=True)
     name = models.CharField("nombre", max_length=100, unique=True)
     description = models.TextField("descripción", blank=True, default="")
     is_active = models.BooleanField(default=True)
@@ -81,7 +81,7 @@ class NewsTypeCatalog(models.Model):
 
 
 class SeverityCatalog(models.Model):
-    code = models.SlugField("código", max_length=40, unique=True)
+    code = models.SlugField("código", max_length=20, unique=True)
     name = models.CharField("nombre", max_length=100, unique=True)
     level = models.PositiveSmallIntegerField(
         "nivel de prioridad",

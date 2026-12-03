@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import generics, serializers, status, viewsets
 from rest_framework.decorators import action
@@ -8,8 +9,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
 
-from .models import Module, Role, User
+from .models import AuthSession, Module, Role, User
 from .permissions import HasModulePermission
 from .serializers import (
     ChangePasswordSerializer,
@@ -17,6 +19,7 @@ from .serializers import (
     LogoutSerializer,
     RolePermissionsSerializer,
     RoleSerializer,
+    SessionTokenRefreshSerializer,
     SessionUserSerializer,
     UserSerializer,
     generate_temporary_password,
@@ -42,6 +45,10 @@ class LoginView(generics.GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         return Response(serializer.validated_data, status=status.HTTP_200_OK)
+
+
+class SessionTokenRefreshView(TokenRefreshView):
+    serializer_class = SessionTokenRefreshSerializer
 
 
 class UserViewSet(viewsets.ModelViewSet):
@@ -141,7 +148,15 @@ class LogoutView(APIView):
         refresh = serializer.validated_data.get("refresh")
         if refresh:
             try:
-                RefreshToken(refresh).blacklist()
+                refresh_token = RefreshToken(refresh)
+                session_id = refresh_token.get("sid")
+                if session_id:
+                    AuthSession.objects.filter(
+                        session_id=session_id,
+                        user=request.user,
+                        revoked_at__isnull=True,
+                    ).update(revoked_at=timezone.now())
+                refresh_token.blacklist()
             except TokenError:
                 pass  # Ya vencido o inválido: no hay nada que invalidar.
         return Response(status=status.HTTP_204_NO_CONTENT)

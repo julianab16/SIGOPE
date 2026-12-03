@@ -1,7 +1,13 @@
+from datetime import timedelta
+
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APITestCase
+from rest_framework_simplejwt.tokens import AccessToken
 
-from .models import AccessLevel, Module, Role, User, permissions_with
+from operations_suite.models import SystemParameter
+
+from .models import AccessLevel, AuthSession, Module, Role, User, permissions_with
 
 
 class AccountApiTests(APITestCase):
@@ -53,6 +59,34 @@ class AccountApiTests(APITestCase):
             {"username": self.admin.document, "password": "Admin-password-123"},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_jwt_session_expires_after_configured_inactivity(self):
+        params = SystemParameter.get_solo()
+        params.session_inactivity_minutes = 5
+        params.save(update_fields=["session_inactivity_minutes"])
+        self.client.force_authenticate(user=None)
+        login = self.client.post(
+            "/api/auth/login/",
+            {"username": self.admin.username, "password": "Admin-password-123"},
+        )
+        token = AccessToken(login.data["access"])
+        session = AuthSession.objects.get(pk=token["sid"])
+        self.assertEqual(token["exp"] - token["iat"], 5 * 60)
+
+        session.last_activity = timezone.now() - timedelta(minutes=6)
+        session.save(update_fields=["last_activity"])
+        response = self.client.get(
+            "/api/accounts/me/",
+            HTTP_AUTHORIZATION=f"Bearer {login.data['access']}",
+        )
+        session.refresh_from_db()
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertIsNotNone(session.revoked_at)
+
+        refresh = self.client.post(
+            "/api/auth/refresh/", {"refresh": login.data["refresh"]}, format="json"
+        )
+        self.assertEqual(refresh.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_creating_user_generates_temporary_password(self):
         response = self.client.post(

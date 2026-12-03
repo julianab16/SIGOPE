@@ -7,6 +7,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import Module, Role, User, permissions_with
+from operations_suite.models import CriticalAlert
 from catalog.models import (
     ChecklistItem,
     ChecklistItemOrder,
@@ -454,10 +455,15 @@ class InspectionApiTests(APITestCase):
         return response.data["id"]
 
     def test_pending_inspection_is_sent_when_checkin_is_closed(self):
+        self.item.is_critical = True
+        self.item.save(update_fields=["is_critical"])
         checkin_id = self.start_checkin()
-        pending = self.create_inspection(checkin=checkin_id, status="in_progress")
+        pending = self.create_inspection(
+            result="does_not_comply", checkin=checkin_id, status="in_progress"
+        )
         self.assertEqual(pending.status_code, status.HTTP_201_CREATED)
         self.assertEqual(pending.data["status"], Inspection.Status.IN_PROGRESS)
+        self.assertEqual(CriticalAlert.objects.count(), 0)
 
         listed = self.client.get("/api/inspections/checkins/")
         self.assertEqual(listed.data[0]["inspection"]["status"], Inspection.Status.IN_PROGRESS)
@@ -473,6 +479,7 @@ class InspectionApiTests(APITestCase):
         sent = Inspection.objects.get(pk=pending.data["id"])
         self.assertEqual(sent.status, Inspection.Status.COMPLETED)
         self.assertEqual(sent.general_notes, "No se usó por las fallas encontradas.")
+        self.assertEqual(CriticalAlert.objects.count(), 1)
 
     def test_pending_inspection_requires_an_open_checkin(self):
         without_checkin = self.create_inspection(status="in_progress")

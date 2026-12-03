@@ -7,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 from django.contrib.contenttypes.models import ContentType
 from .models import Evidence, Incident, News
 from .serializers import EvidenceSerializer, IncidentSerializer, NewsSerializer
+from operations_suite.models import SeverityCatalog
 
 
 class OperationalReportViewSet(viewsets.ModelViewSet):
@@ -56,7 +57,7 @@ class IncidentViewSet(OperationalReportViewSet):
             operator_field="reported_by_id",
             statuses=Incident.Status.choices,
             state_field="status",
-            severities=Incident.Severity.choices,
+            severities=SeverityCatalog.objects.filter(is_active=True).values_list("code", "name"),
             severity_field="severity",
         )
 

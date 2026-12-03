@@ -1,9 +1,10 @@
-from datetime import date
+from datetime import date, timedelta
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers
+from common.evidence import evidence_file_error
 
 from accounts.models import User
 from catalog.models import Equipment
@@ -186,7 +187,7 @@ class WorkshopNewsListSerializer(serializers.ModelSerializer):
     )
     operator_id = serializers.IntegerField(source="reported_by_id", read_only=True)
     operator_name = serializers.CharField(source="reported_by.full_name", read_only=True)
-    type_display = serializers.CharField(source="get_type_display", read_only=True)
+    type_display = serializers.SerializerMethodField()
     estado = serializers.SerializerMethodField()
     originated_from_critical_item = serializers.SerializerMethodField()
     critical_items = serializers.SerializerMethodField()
@@ -220,18 +221,13 @@ class WorkshopNewsListSerializer(serializers.ModelSerializer):
             return "Evaluada"
         return obj.get_status_display()
 
+    def get_type_display(self, obj):
+        catalog = NewsTypeCatalog.objects.filter(code=obj.type).first()
+        return catalog.name if catalog else obj.get_type_display()
+
     def _related_critical_inspection(self, obj):
         if not hasattr(obj, "_cached_crit_inspection"):
-            # Busca inspección crítica del mismo equipo en la misma fecha o activa
-            obj._cached_crit_inspection = (
-                Inspection.objects.filter(
-                    equipment_id=obj.equipment_id,
-                    global_result=Inspection.GlobalResult.CRITICAL_FAILURE,
-                    performed_at__date=obj.reported_at.date(),
-                )
-                .order_by("-performed_at")
-                .first()
-            )
+            obj._cached_crit_inspection = obj.source_inspection
         return obj._cached_crit_inspection
 
     def get_originated_from_critical_item(self, obj) -> bool:
@@ -352,9 +348,9 @@ class EvaluateNewsSerializer(serializers.Serializer):
 
         # HU-33 CA4: Al registrar evaluación, marcar atendidas alertas críticas del equipo
         attend_equipment_critical_alerts(
-            equipment_id=news.equipment_id,
+            equipment=news.equipment,
             user=user,
-            source_label=f"Evaluación de novedad #{news.pk}",
+            source=f"Evaluación de novedad #{news.pk}",
         )
         return evaluation
 
@@ -546,18 +542,9 @@ class AssociatedDocumentVersionSerializer(serializers.ModelSerializer):
 
 
 def _validate_document_file(file):
-    params = SystemParameter.get_solo()
-    max_bytes = params.max_evidence_size_mb * 1024 * 1024
-    if file.size > max_bytes:
-        raise serializers.ValidationError(
-            f"El archivo supera el tamaño máximo configurado ({params.max_evidence_size_mb} MB)."
-        )
-    ext = file.name.lower().rsplit(".", 1)[-1] if "." in file.name else ""
-    allowed = [fmt.lower() for fmt in (params.allowed_evidence_formats or ["pdf", "jpg", "jpeg", "png"])]
-    if ext not in allowed:
-        raise serializers.ValidationError(
-            f"Formato '{ext}' no permitido. Formatos válidos: {', '.join(allowed)}."
-        )
+    error = evidence_file_error(file)
+    if error:
+        raise serializers.ValidationError(error)
 
 
 class AssociatedDocumentSerializer(serializers.ModelSerializer):
@@ -568,6 +555,7 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
     versions = AssociatedDocumentVersionSerializer(many=True, read_only=True)
     is_expired = serializers.SerializerMethodField()
+    expires_within_alert_window = serializers.SerializerMethodField()
 
     class Meta:
         model = AssociatedDocument
@@ -583,6 +571,7 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
             "issue_date",
             "expiration_date",
             "is_expired",
+            "expires_within_alert_window",
             "current_version",
             "created_by",
             "created_by_name",
@@ -593,7 +582,17 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "current_version", "created_by", "created_at")
 
     def get_is_expired(self, obj) -> bool:
-        return bool(obj.expiration_date and obj.expiration_date < date.today())
+        return bool(obj.expiration_date and obj.expiration_date < timezone.localdate())
+
+    def get_expires_within_alert_window(self, obj) -> bool:
+        if not obj.expiration_date:
+            return False
+        days = self.context.get("alert_advance_days")
+        if days is None:
+            days = SystemParameter.get_solo().alert_advance_days
+            self.context["alert_advance_days"] = days
+        today = timezone.localdate()
+        return today <= obj.expiration_date <= today + timedelta(days=days)
 
     def validate_file(self, value):
         _validate_document_file(value)

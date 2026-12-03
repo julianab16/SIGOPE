@@ -95,7 +95,17 @@ class CheckInViewSet(viewsets.ModelViewSet):
         cambios = {"status": Inspection.Status.COMPLETED}
         if "general_notes" in cierre.validated_data:
             cambios["general_notes"] = cierre.validated_data["general_notes"].strip()
-        Inspection.objects.filter(checkin=checkin, status=Inspection.Status.IN_PROGRESS).update(**cambios)
+        pending_inspection = Inspection.objects.filter(
+            checkin=checkin,
+            status=Inspection.Status.IN_PROGRESS,
+        ).first()
+        if pending_inspection:
+            pending_inspection.status = cambios["status"]
+            update_fields = ["status"]
+            if "general_notes" in cambios:
+                pending_inspection.general_notes = cambios["general_notes"]
+                update_fields.append("general_notes")
+            pending_inspection.save(update_fields=update_fields)
         checkin.refresh_from_db()
         return Response(self.get_serializer(checkin).data, status=status.HTTP_200_OK)
 

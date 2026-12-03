@@ -1,4 +1,6 @@
-from django.db.models import Exists, OuterRef, Q
+from datetime import timedelta
+
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import mixins, status, viewsets
@@ -130,6 +132,7 @@ class WorkshopNewsViewSet(viewsets.ReadOnlyModelViewSet):
         qs = News.objects.select_related(
             "equipment__equipment_type",
             "reported_by",
+            "source_inspection",
             "workshop_evaluation__evaluated_by",
         ).order_by("-reported_at")
 
@@ -160,15 +163,10 @@ class WorkshopNewsViewSet(viewsets.ReadOnlyModelViewSet):
 
         solo_criticas = params.get("solo_criticas")
         if solo_criticas and solo_criticas.lower() in ("1", "true", "si"):
-            crit_subquery = Inspection.objects.filter(
-                equipment_id=OuterRef("equipment_id"),
-                global_result=Inspection.GlobalResult.CRITICAL_FAILURE,
-                performed_at__date=OuterRef("reported_at__date"),
-            )
-            qs = qs.annotate(has_crit=Exists(crit_subquery)).filter(
-                Q(notes__icontains="ÍTEM CRÍTICO")
+            qs = qs.filter(
+                Q(source_inspection__global_result=Inspection.GlobalResult.CRITICAL_FAILURE)
+                | Q(notes__icontains="ÍTEM CRÍTICO")
                 | Q(notes__icontains="ITEM CRITICO")
-                | Q(has_crit=True)
             )
 
         return qs
@@ -246,9 +244,9 @@ class SSTObservationCreateView(SSTTrackingView):
 
         # HU-33 CA4: Registrar seguimiento atiende alertas críticas activas del equipo
         attend_equipment_critical_alerts(
-            equipment_id=tracking.equipment_id,
+            equipment=tracking.equipment,
             user=request.user,
-            source_label=f"Seguimiento SST #{tracking.pk}",
+            source=f"Seguimiento SST #{tracking.pk}",
         )
         return Response(SSTObservationSerializer(obs).data, status=status.HTTP_201_CREATED)
 
@@ -272,9 +270,9 @@ class SSTActionCreateView(SSTTrackingView):
             tracking.save(update_fields=["status", "updated_at"])
 
         attend_equipment_critical_alerts(
-            equipment_id=tracking.equipment_id,
+            equipment=tracking.equipment,
             user=request.user,
-            source_label=f"Acción SST #{tracking.pk}",
+            source=f"Acción SST #{tracking.pk}",
         )
         return Response(SSTActionSerializer(action_obj).data, status=status.HTTP_201_CREATED)
 
@@ -288,6 +286,8 @@ class SSTStatusUpdateView(SSTTrackingView):
 
         new_status = serializer.validated_data["status"]
         closing_obs = serializer.validated_data["closing_observation"]
+        if tracking.status == SSTTracking.Status.CLOSED:
+            raise ValidationError("El seguimiento ya está cerrado.")
 
         tracking.status = new_status
         if new_status == SSTTracking.Status.CLOSED:
@@ -308,9 +308,9 @@ class SSTStatusUpdateView(SSTTrackingView):
 
         tracking.save()
         attend_equipment_critical_alerts(
-            equipment_id=tracking.equipment_id,
+            equipment=tracking.equipment,
             user=request.user,
-            source_label=f"Estado SST #{tracking.pk}",
+            source=f"Estado SST #{tracking.pk}",
         )
         return Response(SSTTrackingSerializer(tracking).data)
 
@@ -361,6 +361,16 @@ class AssociatedDocumentViewSet(
         return AssociatedDocument.objects.select_related(
             "equipment", "operator", "created_by"
         ).prefetch_related("versions__uploaded_by")
+
+    @action(detail=False, methods=("get",), url_path="expiring")
+    def expiring(self, request):
+        today = timezone.localdate()
+        days = SystemParameter.get_solo().alert_advance_days
+        documents = self.filter_queryset(self.get_queryset()).filter(
+            expiration_date__gte=today,
+            expiration_date__lte=today + timedelta(days=days),
+        )
+        return Response(self.get_serializer(documents, many=True).data)
 
     @extend_schema(
         request={"multipart/form-data": AssociatedDocumentSerializer},

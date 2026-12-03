@@ -1,213 +1,165 @@
-from django.db.models import Q
 from django.db.models.signals import post_migrate, post_save
 from django.dispatch import receiver
 from django.utils import timezone
 
-from accounts.models import AccessLevel, Module, Role, User
+from accounts.models import AccessLevel, Module, User
 from catalog.models import Equipment
 from inspections.models import Inspection, InspectionResponse
 from operational_reports.models import Incident, News
 
-from .models import (
-    CriticalAlert,
-    NewsTypeCatalog,
-    Notification,
-    SeverityCatalog,
-    SystemParameter,
-)
+from .models import CriticalAlert, Notification, SystemParameter
 
 
-def _users_for_roles_or_module(role_codes, module=None):
-    """Obtiene usuarios activos destinatarios por rol base o permiso de módulo."""
-    q = Q(role__in=role_codes) | Q(is_superuser=True)
-    if module:
-        matching_roles = [
-            r.code
-            for r in Role.objects.all()
-            if r.level_for(module) in (AccessLevel.VIEW, AccessLevel.MANAGE)
-        ]
-        if matching_roles:
-            q |= Q(role__in=matching_roles)
-    return User.objects.filter(is_active=True).filter(q).distinct()
+def _get_recipients_for_modules(*modules: str):
+    return [
+        user
+        for user in User.objects.filter(is_active=True)
+        if user.is_admin
+        or any(
+            user.access_level(mod) in (AccessLevel.VIEW, AccessLevel.MANAGE)
+            for mod in modules
+        )
+    ]
 
 
-# ==============================================================================
-# HU-07 CA3: Precarga automática de parámetros y catálogos por defecto
-# ==============================================================================
 @receiver(post_migrate)
 def seed_default_system_parameters(sender, **kwargs):
     if sender.name != "operations_suite":
         return
-
-    SystemParameter.get_solo()
-
-    default_news_types = [
-        ("mechanical_failure", "Falla mecánica", "Avería o mal funcionamiento mecánico del equipo."),
-        ("unsafe_condition", "Condición insegura", "Condición de riesgo operativo o de seguridad."),
-        ("damage", "Daño", "Golpe, fisura o deterioro físico del equipo."),
-        ("environmental", "Observación ambiental", "Fuga de fluidos, emisiones o impacto ambiental."),
-    ]
-    for code, name, desc in default_news_types:
-        NewsTypeCatalog.objects.get_or_create(
-            code=code,
-            defaults={"name": name, "description": desc, "is_active": True},
-        )
-
-    default_severities = [
-        ("leve", "Leve", 1, "#10B981"),
-        ("media", "Media", 2, "#F59E0B"),
-        ("grave", "Grave", 3, "#EF4444"),
-    ]
-    for code, name, level, color in default_severities:
-        SeverityCatalog.objects.get_or_create(
-            code=code,
-            defaults={"name": name, "level": level, "color_hex": color, "is_active": True},
-        )
+    try:
+        SystemParameter.get_solo()
+    except Exception:
+        return
 
 
-# ==============================================================================
-# HU-32: Notificación inmediata a SST al registrarse Novedades o Incidentes
-# ==============================================================================
 @receiver(post_save, sender=News)
 def notify_sst_on_news_created(sender, instance, created, **kwargs):
     if not created:
         return
-    recipients = _users_for_roles_or_module([User.Role.SST], module=Module.SST)
-    notifications = [
-        Notification(
-            recipient=user,
-            category=Notification.Category.NEWS,
-            title=f"Nueva novedad en {instance.equipment_id}",
-            message=f"{instance.reported_by.full_name} reportó una novedad: {instance.description[:140]}",
-            record_type="news",
-            record_id=instance.pk,
-            target_url=f"/novedades/{instance.pk}",
-        )
-        for user in recipients
-    ]
-    if notifications:
-        Notification.objects.bulk_create(notifications)
+    recipients = _get_recipients_for_modules(Module.SST)
+    reporter = instance.reported_by
+    operator_name = reporter.get_full_name() or reporter.username
+    Notification.objects.bulk_create(
+        [
+            Notification(
+                recipient=user,
+                category=Notification.Category.NEWS,
+                title=f"Nueva novedad en {instance.equipment.identifier}",
+                message=f"{operator_name} reportó una novedad: {instance.description[:140]}",
+                record_type="news",
+                record_id=instance.id,
+                target_url=f"/novedades/{instance.id}",
+            )
+            for user in recipients
+        ]
+    )
 
 
 @receiver(post_save, sender=Incident)
 def notify_sst_on_incident_created(sender, instance, created, **kwargs):
     if not created:
         return
-    recipients = _users_for_roles_or_module([User.Role.SST], module=Module.SST)
-    notifications = [
-        Notification(
-            recipient=user,
-            category=Notification.Category.INCIDENT,
-            title=f"Incidente ({instance.get_severity_display()}) en {instance.equipment_id}",
-            message=f"{instance.reported_by.full_name} reportó un incidente: {instance.description[:140]}",
-            record_type="incident",
-            record_id=instance.pk,
-            target_url=f"/incidentes/{instance.pk}",
-        )
-        for user in recipients
-    ]
-    if notifications:
-        Notification.objects.bulk_create(notifications)
+    recipients = _get_recipients_for_modules(Module.SST)
+    reporter = instance.reported_by
+    operator_name = reporter.get_full_name() or reporter.username
+    equipment_label = instance.equipment.identifier if instance.equipment else "Sin equipo"
+    Notification.objects.bulk_create(
+        [
+            Notification(
+                recipient=user,
+                category=Notification.Category.INCIDENT,
+                title=f"Nuevo incidente ({equipment_label})",
+                message=f"{operator_name} reportó un incidente: {instance.description[:140]}",
+                record_type="incident",
+                record_id=instance.id,
+                target_url=f"/incidentes/{instance.id}",
+            )
+            for user in recipients
+        ]
+    )
 
 
-# ==============================================================================
-# HU-33: Alerta temprana cuando una inspección registra un ítem crítico en falla
-# ==============================================================================
-def trigger_critical_inspection_alert(inspection: Inspection):
+def _sync_critical_alert_for_inspection(inspection: Inspection):
     if inspection.status != Inspection.Status.COMPLETED:
         return
-    if inspection.global_result != Inspection.GlobalResult.CRITICAL_FAILURE:
-        return
-    if hasattr(inspection, "critical_alert"):
-        return
 
-    failed_qs = InspectionResponse.objects.filter(
-        inspection=inspection,
-        item__is_critical=True,
-        result=InspectionResponse.Result.DOES_NOT_COMPLY,
-    ).select_related("item")
+    failed_responses = list(
+        inspection.responses.select_related("item").filter(
+            result=InspectionResponse.Result.DOES_NOT_COMPLY,
+            item__is_critical=True,
+        )
+    )
+    if not failed_responses and inspection.global_result != Inspection.GlobalResult.CRITICAL_FAILURE:
+        return
 
     failed_items = [
         {
-            "item_identifier": resp.item.identifier,
-            "item_name": resp.item.name,
-            "notes": resp.notes,
+            "item_identifier": r.item.identifier,
+            "item_text": r.item.name,
+            "notes": r.notes,
         }
-        for resp in failed_qs
+        for r in failed_responses
     ]
 
-    alert = CriticalAlert.objects.create(
+    reporter = inspection.performed_by
+    alert, created = CriticalAlert.objects.get_or_create(
         inspection=inspection,
-        equipment=inspection.equipment,
-        failed_items=failed_items,
-        reported_by=inspection.performed_by,
-        status=CriticalAlert.Status.PENDING,
-        is_highlighted=True,
+        defaults={
+            "equipment": inspection.equipment,
+            "reported_by": reporter,
+            "failed_items": failed_items,
+        },
     )
+    if not created:
+        alert.failed_items = failed_items
+        alert.save(update_fields=["failed_items"])
+        return
 
-    # CA3: El equipo queda marcado fuera de servicio / con falla crítica
-    Equipment.objects.filter(pk=inspection.equipment_id).update(
-        status=Equipment.Status.NOT_USABLE
+    equipment = inspection.equipment
+    if equipment.status != Equipment.Status.NOT_USABLE:
+        equipment.status = Equipment.Status.NOT_USABLE
+        equipment.save(update_fields=["status"])
+
+    recipients = _get_recipients_for_modules(Module.SST, Module.MAINTENANCE)
+    operator_name = (reporter.get_full_name() or reporter.username) if reporter else "Operario"
+    items_summary = ", ".join(i["item_identifier"] for i in failed_items) or "ítem crítico"
+    Notification.objects.bulk_create(
+        [
+            Notification(
+                recipient=user,
+                category=Notification.Category.CRITICAL_ALERT,
+                title=f"ALERTA CRÍTICA en {equipment.identifier}",
+                message=(
+                    f"{operator_name} reportó falla crítica en {equipment.identifier} "
+                    f"({items_summary}). Equipo marcado fuera de servicio."
+                ),
+                record_type="critical_alert",
+                record_id=alert.id,
+                target_url=f"/alertas-criticas/{alert.id}",
+            )
+            for user in recipients
+        ]
     )
-
-    # CA1: Notificar a SST y Jefe de Taller
-    items_summary = ", ".join(i["item_name"] for i in failed_items) or "Ítem crítico en falla"
-    recipients = _users_for_roles_or_module([User.Role.SST, User.Role.JEFE_TALLER])
-    notifications = [
-        Notification(
-            recipient=user,
-            category=Notification.Category.CRITICAL_ALERT,
-            title=f"ALERTA CRÍTICA: Equipo {inspection.equipment_id}",
-            message=(
-                f"Falla crítica detectada por {inspection.performed_by.full_name} "
-                f"en ítems: {items_summary}"
-            ),
-            record_type="critical_alert",
-            record_id=alert.pk,
-            target_url=f"/alertas-criticas/{alert.pk}",
-        )
-        for user in recipients
-    ]
-    if notifications:
-        Notification.objects.bulk_create(notifications)
-
-
-@receiver(post_save, sender=Inspection)
-def handle_inspection_saved_for_critical_alert(sender, instance, created, **kwargs):
-    if instance.status == Inspection.Status.COMPLETED:
-        trigger_critical_inspection_alert(instance)
 
 
 @receiver(post_save, sender=InspectionResponse)
-def handle_response_saved_for_critical_alert(sender, instance, created, **kwargs):
-    # Cuando InspectionSerializer crea Inspection y luego bulk_create de InspectionResponse,
-    # aseguramos que failed_items se rellene si se creó primero la alerta vacía.
-    inspection = instance.inspection
-    if (
-        inspection.status == Inspection.Status.COMPLETED
-        and inspection.global_result == Inspection.GlobalResult.CRITICAL_FAILURE
-    ):
-        alert = CriticalAlert.objects.filter(inspection=inspection).first()
-        if alert and not alert.failed_items:
-            failed_qs = InspectionResponse.objects.filter(
-                inspection=inspection,
-                item__is_critical=True,
-                result=InspectionResponse.Result.DOES_NOT_COMPLY,
-            ).select_related("item")
-            alert.failed_items = [
-                {
-                    "item_identifier": r.item.identifier,
-                    "item_name": r.item.name,
-                    "notes": r.notes,
-                }
-                for r in failed_qs
-            ]
-            alert.save(update_fields=["failed_items"])
+def handle_critical_item_response(sender, instance, created, **kwargs):
+    if instance.result == InspectionResponse.Result.DOES_NOT_COMPLY and instance.item.is_critical:
+        _sync_critical_alert_for_inspection(instance.inspection)
 
 
-def attend_equipment_critical_alerts(equipment_id: str, user, source_label: str):
-    """HU-33 CA4: Marca atendidas las alertas críticas pendientes del equipo al evaluar o dar seguimiento."""
-    CriticalAlert.objects.filter(
+@receiver(post_save, sender=Inspection)
+def handle_critical_inspection(sender, instance, **kwargs):
+    if instance.global_result == Inspection.GlobalResult.CRITICAL_FAILURE:
+        _sync_critical_alert_for_inspection(instance)
+
+
+def attend_equipment_critical_alerts(equipment, user, source: str) -> int:
+    """Marca como atendidas las alertas críticas pendientes de un equipo."""
+    if not equipment:
+        return 0
+    equipment_id = getattr(equipment, "pk", equipment)
+    return CriticalAlert.objects.filter(
         equipment_id=equipment_id,
         status=CriticalAlert.Status.PENDING,
     ).update(
@@ -215,5 +167,5 @@ def attend_equipment_critical_alerts(equipment_id: str, user, source_label: str)
         is_highlighted=False,
         attended_by=user,
         attended_at=timezone.now(),
-        attention_source=source_label,
+        attention_source=source,
     )

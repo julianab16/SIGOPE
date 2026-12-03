@@ -5,6 +5,7 @@ from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 
 from catalog.models import Equipment, InspectionChecklist
+from common.evidence import evidence_file_error
 from .models import EquipmentCheckIn, Evidence, Inspection, InspectionResponse
 
 
@@ -175,7 +176,12 @@ class InspectionSerializer(serializers.ModelSerializer):
         critical_failure = any(r["item"].pk in critical_items and r["result"] == InspectionResponse.Result.DOES_NOT_COMPLY for r in responses)
         # Por defecto se envía de una vez; con status=in_progress queda pendiente hasta cerrar el uso.
         validated_data["status"] = validated_data.get("status", Inspection.Status.COMPLETED)
-        validated_data["global_result"] = Inspection.GlobalResult.CRITICAL_FAILURE if critical_failure else Inspection.GlobalResult.COMPLETED
+        global_result = (
+            Inspection.GlobalResult.CRITICAL_FAILURE
+            if critical_failure
+            else Inspection.GlobalResult.COMPLETED
+        )
+        validated_data["global_result"] = ""
         if checkin:
             validated_data["equipment"] = checkin.equipment
         inspection = Inspection.objects.create(
@@ -186,6 +192,8 @@ class InspectionSerializer(serializers.ModelSerializer):
         InspectionResponse.objects.bulk_create(
             [InspectionResponse(inspection=inspection, **response) for response in responses]
         )
+        inspection.global_result = global_result
+        inspection.save(update_fields=["global_result"])
         return inspection
 
     def update(self, instance, validated_data):
@@ -210,12 +218,16 @@ class EvidenceSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         file = attrs.get("file")
-        if file and file.size > Evidence.MAX_SIZE:
-            raise serializers.ValidationError({"file": "El archivo no puede superar 5 MB."})
-        if file and file.name.lower().rsplit(".", 1)[-1] not in Evidence.ALLOWED_EXTENSIONS:
-            raise serializers.ValidationError({"file": "Solo se permiten archivos JPG, PNG o PDF."})
+        if file:
+            error = evidence_file_error(file)
+            if error:
+                raise serializers.ValidationError({"file": error})
         model_name = attrs["record_type"]
-        model = {"inspection": Inspection, "news": "new.News", "incident": "incidents.Incidents"}[model_name]
+        model = {
+            "inspection": Inspection,
+            "news": "operational_reports.News",
+            "incident": "operational_reports.Incident",
+        }[model_name]
         if isinstance(model, str):
             from django.apps import apps
             model = apps.get_model(model)

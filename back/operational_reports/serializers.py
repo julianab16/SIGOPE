@@ -1,15 +1,17 @@
 from django.contrib.contenttypes.models import ContentType
 from rest_framework import serializers
-
+from common.evidence import evidence_file_error
 from inspections.models import Inspection
-
+from maintenance.models import Maintenance
 from .models import Evidence, Incident, News
-
 
 class NewsSerializer(serializers.ModelSerializer):
     performed_by = serializers.PrimaryKeyRelatedField(source="reported_by", read_only=True)
     performed_at = serializers.DateTimeField(source="reported_at", read_only=True)
-    tipo = serializers.ChoiceField(source="type", choices=News.Type.choices, required=True)
+    tipo = serializers.CharField(source="type", max_length=30, required=True)
+    source_inspection = serializers.PrimaryKeyRelatedField(
+        queryset=Inspection.objects.all(), required=False, allow_null=True
+    )
     estado = serializers.CharField(source="status", read_only=True)
     general_notes = serializers.CharField(source="notes", required=False, allow_blank=True)
     equipment_code = serializers.CharField(source="equipment.identifier", read_only=True)
@@ -20,8 +22,32 @@ class NewsSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = News
-        fields = ("id", "equipment", "equipment_code", "equipment_type", "performed_by", "reporter_id", "reporter_name", "performed_at", "tipo", "description", "estado", "general_notes")
+        fields = ("id", "equipment", "equipment_code", "equipment_type", "performed_by", "reporter_id", "reporter_name", "performed_at", "tipo", "description", "estado", "general_notes", "source_inspection")
         read_only_fields = ("id", "performed_by", "performed_at", "estado")
+
+    def validate_tipo(self, value):
+        from operations_suite.models import NewsTypeCatalog
+
+        if not NewsTypeCatalog.objects.filter(code=value, is_active=True).exists():
+            raise serializers.ValidationError("Selecciona un tipo de novedad activo del catálogo.")
+        return value
+
+    def validate(self, attrs):
+        inspection = attrs.get("source_inspection")
+        if inspection:
+            equipment = attrs.get("equipment") or self.instance.equipment
+            if inspection.equipment_id != equipment.pk:
+                raise serializers.ValidationError(
+                    {"source_inspection": "La inspección debe pertenecer al mismo equipo."}
+                )
+            if inspection.global_result != Inspection.GlobalResult.CRITICAL_FAILURE or not inspection.responses.filter(
+                item__is_critical=True,
+                result="does_not_comply",
+            ).exists():
+                raise serializers.ValidationError(
+                    {"source_inspection": "La inspección debe tener un ítem crítico fallido."}
+                )
+        return attrs
 
     def create(self, validated_data):
         return News.objects.create(reported_by=self.context["request"].user, **validated_data)
@@ -31,7 +57,7 @@ class IncidentSerializer(serializers.ModelSerializer):
     performed_by = serializers.PrimaryKeyRelatedField(source="reported_by", read_only=True)
     performed_at = serializers.DateTimeField(source="reported_at", read_only=True)
     estado = serializers.CharField(source="status", read_only=True)
-    severidad = serializers.ChoiceField(source="severity", choices=Incident.Severity.choices, required=True)
+    severidad = serializers.CharField(source="severity", max_length=20, required=True)
     general_notes = serializers.CharField(source="notes", required=False, allow_blank=True)
     equipment_code = serializers.CharField(source="equipment.identifier", read_only=True)
     equipment_type = serializers.CharField(source="equipment.equipment_type.name", read_only=True)
@@ -45,12 +71,19 @@ class IncidentSerializer(serializers.ModelSerializer):
         fields = ("id", "equipment", "equipment_code", "equipment_type", "performed_by", "reporter_id", "reporter_name", "performed_at", "occurred_at", "description", "estado", "severidad", "general_notes")
         read_only_fields = ("id", "performed_by", "performed_at", "estado")
 
+    def validate_severidad(self, value):
+        from operations_suite.models import SeverityCatalog
+
+        if not SeverityCatalog.objects.filter(code=value, is_active=True).exists():
+            raise serializers.ValidationError("Selecciona una severidad activa del catálogo.")
+        return value
+
     def create(self, validated_data):
         return Incident.objects.create(reported_by=self.context["request"].user, **validated_data)
 
 
 class EvidenceSerializer(serializers.ModelSerializer):
-    record_type = serializers.ChoiceField(choices=("inspection", "news", "incident"), write_only=True)
+    record_type = serializers.ChoiceField(choices=("inspection", "news", "incident", "maintenance"), write_only=True)
     record_id = serializers.IntegerField(write_only=True)
     url = serializers.FileField(source="file", read_only=True)
 
@@ -65,22 +98,25 @@ class EvidenceSerializer(serializers.ModelSerializer):
             "inspection": "inspection",
             "news": "news",
             "incident": "incident",
+            "maintenance": "maintenance",
         }.get(instance.content_type.model, instance.content_type.model)
         data["record_id"] = instance.object_id
         return data
 
     def validate(self, attrs):
         file = attrs.get("file")
-        if file and file.size > Evidence.MAX_SIZE:
-            raise serializers.ValidationError({"file": "El archivo no puede superar 5 MB."})
-        if file and file.name.lower().rsplit(".", 1)[-1] not in Evidence.ALLOWED_EXTENSIONS:
-            raise serializers.ValidationError({"file": "Solo se permiten archivos JPG, PNG o PDF."})
-        model = {"inspection": Inspection, "news": News, "incident": Incident}[attrs["record_type"]]
+        if file:
+            error = evidence_file_error(file)
+            if error:
+                raise serializers.ValidationError({"file": error})
+        model = {"inspection": Inspection, "news": News, "incident": Incident, "maintenance": Maintenance}[attrs["record_type"]]
         try:
             target = model.objects.get(pk=attrs["record_id"])
         except model.DoesNotExist:
             raise serializers.ValidationError({"record_id": "El registro no existe."})
         content_type = ContentType.objects.get_for_model(model)
+        if model is Maintenance and target.status in (Maintenance.Status.FINISHED, Maintenance.Status.CANCELLED):
+            raise serializers.ValidationError({"record_id": "No se pueden agregar evidencias a un mantenimiento cerrado."})
         if Evidence.objects.filter(content_type=content_type, object_id=target.pk).count() >= 5:
             raise serializers.ValidationError({"file": "Un registro puede tener máximo 5 archivos."})
         attrs["content_type"] = content_type

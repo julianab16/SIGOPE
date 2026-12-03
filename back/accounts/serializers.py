@@ -1,14 +1,18 @@
+from datetime import timedelta
 import secrets
 import string
 
 from django.contrib.auth import password_validation
 from django.contrib.auth.models import update_last_login
 from django.db.models import Q
+from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
+from rest_framework_simplejwt.serializers import TokenRefreshSerializer
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken
 
-from .models import AccessLevel, Module, Role, User, permissions_with
+from .models import AccessLevel, AuthSession, Module, Role, User, permissions_with
 
 
 def generate_temporary_password(length=10):
@@ -63,13 +67,55 @@ class LoginSerializer(serializers.Serializer):
         if not user.is_active:
             raise serializers.ValidationError("Usuario no activo.")
 
+        from operations_suite.models import SystemParameter
+
+        timeout = SystemParameter.get_solo().session_inactivity_minutes
+        session = AuthSession.objects.create(user=user)
         refresh = RefreshToken.for_user(user)
+        refresh["sid"] = str(session.session_id)
+        access = refresh.access_token
+        access.set_exp(lifetime=timedelta(minutes=timeout))
         update_last_login(None, user)
         return {
             "refresh": str(refresh),
-            "access": str(refresh.access_token),
+            "access": str(access),
             "user": SessionUserSerializer(user).data,
         }
+
+
+class SessionTokenRefreshSerializer(TokenRefreshSerializer):
+    def validate(self, attrs):
+        try:
+            refresh = RefreshToken(attrs["refresh"])
+        except TokenError as exc:
+            raise InvalidToken("El token de renovación no es válido.") from exc
+
+        session_id = refresh.get("sid")
+        user_id = refresh.get("user_id")
+        session = AuthSession.objects.filter(
+            session_id=session_id,
+            user_id=user_id,
+            revoked_at__isnull=True,
+        ).first()
+        if not session:
+            raise InvalidToken("La sesión expiró o fue cerrada.")
+
+        from operations_suite.models import SystemParameter
+
+        timeout = SystemParameter.get_solo().session_inactivity_minutes
+        now = timezone.now()
+        if now - session.last_activity >= timedelta(minutes=timeout):
+            session.revoked_at = now
+            session.save(update_fields=["revoked_at"])
+            raise InvalidToken("La sesión expiró por inactividad.")
+
+        data = super().validate(attrs)
+        session.last_activity = now
+        session.save(update_fields=["last_activity"])
+        access = AccessToken(data["access"])
+        access.set_exp(lifetime=timedelta(minutes=timeout))
+        data["access"] = str(access)
+        return data
 
 
 class LogoutSerializer(serializers.Serializer):

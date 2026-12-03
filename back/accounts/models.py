@@ -1,5 +1,9 @@
+import uuid
+
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser, UserManager as BaseUserManager
 from django.db import models
+from django.utils import timezone
 
 
 class Module(models.TextChoices):
@@ -134,4 +138,18 @@ class User(AbstractUser):
         self.username = self.generated_username()
         self.__dict__.pop("_role_record", None)
         super().save(*args, **kwargs)
+
+
+class AuthSession(models.Model):
+    session_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="auth_sessions",
+    )
+    last_activity = models.DateTimeField(default=timezone.now)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=("user", "revoked_at"))]
 

@@ -97,3 +97,71 @@ class MaintenanceWorkflowTests(APITestCase):
         response = self.client.get(f"/api/maintenance/equipment/{self.equipment.pk}/history/?maintenance_type=correctivo")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual([row["id"] for row in response.data], [later.pk])
+
+    def test_reschedule_updates_date_and_keeps_audit_record(self):
+        response = self.client.post(
+            f"/api/maintenance/{self.maintenance.pk}/reschedule/",
+            {"scheduled_date": "2026-12-10", "reason": "Disponibilidad de repuestos"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.maintenance.refresh_from_db()
+        self.assertEqual(self.maintenance.scheduled_date, date(2026, 12, 10))
+        history = self.maintenance.reschedules.get()
+        self.assertEqual(history.previous_date, date(2026, 11, 30))
+        self.assertEqual(history.new_date, date(2026, 12, 10))
+        self.assertEqual(history.reason, "Disponibilidad de repuestos")
+        self.assertEqual(history.changed_by, self.user)
+
+    def test_reschedule_rejects_same_date_and_blank_reason(self):
+        same_date = self.client.post(
+            f"/api/maintenance/{self.maintenance.pk}/reschedule/",
+            {"scheduled_date": "2026-11-30", "reason": "Cambio"},
+            format="json",
+        )
+        blank_reason = self.client.post(
+            f"/api/maintenance/{self.maintenance.pk}/reschedule/",
+            {"scheduled_date": "2026-12-10", "reason": "   "},
+            format="json",
+        )
+        self.assertEqual(same_date.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(blank_reason.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(self.maintenance.reschedules.exists())
+
+    def test_assign_replaces_previous_responsibles_and_rejects_invalid_users(self):
+        second_user = User.objects.create_user(
+            username="second-tech", password="Password-12345", document="99990002",
+            full_name="Second Technician", role=User.Role.OPERARIO,
+        )
+        MaintenanceAssignment.objects.create(
+            maintenance=self.maintenance, user=self.user, assigned_by=self.user,
+        )
+        response = self.client.put(
+            f"/api/maintenance/{self.maintenance.pk}/assign/",
+            {"responsible_ids": [second_user.pk]}, format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        active_responsibles = MaintenanceAssignment.objects.filter(
+            maintenance=self.maintenance,
+            active=True
+        ).values_list("user_id", flat=True)
+
+        self.assertEqual(list(active_responsibles), [second_user.pk])
+        old_assignment = MaintenanceAssignment.objects.get(maintenance=self.maintenance, user=self.user)
+        self.assertFalse(old_assignment.active)
+        self.assertTrue(MaintenanceAssignment.objects.get(maintenance=self.maintenance, user=second_user).active)
+
+        duplicate_ids = self.client.put(
+            f"/api/maintenance/{self.maintenance.pk}/assign/",
+            {"responsible_ids": [second_user.pk, second_user.pk]}, format="json",
+        )
+        inactive = User.objects.create_user(
+            username="inactive-tech", password="Password-12345", document="99990003",
+            full_name="Inactive Technician", role=User.Role.OPERARIO, is_active=False,
+        )
+        inactive_user = self.client.put(
+            f"/api/maintenance/{self.maintenance.pk}/assign/",
+            {"responsible_ids": [inactive.pk]}, format="json",
+        )
+        self.assertEqual(duplicate_ids.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(inactive_user.status_code, status.HTTP_400_BAD_REQUEST)

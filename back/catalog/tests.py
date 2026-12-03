@@ -1,3 +1,5 @@
+from datetime import date
+
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -395,6 +397,50 @@ class CatalogApiTests(APITestCase):
 
         self.assertEqual(missing_number.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(out_of_range.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_equipment_rejects_short_type_prefix_and_invalid_year(self):
+        short_name_type = EquipmentType.objects.create(name="TV")
+        normal_type = EquipmentType.objects.create(name="Excavator")
+        short_prefix = self.client.post(
+            "/api/catalog/equipments/",
+            {"number": 1, "equipment_type": short_name_type.pk, "model": "Model X"},
+            format="json",
+        )
+        invalid_year = self.client.post(
+            "/api/catalog/equipments/",
+            {
+                "number": 1,
+                "equipment_type": normal_type.pk,
+                "model": "Model Y",
+                "year": date.today().year + 2,
+            },
+            format="json",
+        )
+
+        self.assertEqual(short_prefix.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("equipment_type", short_prefix.data["error"])
+        self.assertEqual(invalid_year.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("year", invalid_year.data["error"])
+
+    def test_equipment_type_cannot_be_changed_after_creation(self):
+        original_type = EquipmentType.objects.create(name="Excavator")
+        replacement_type = EquipmentType.objects.create(name="Loader")
+        Equipment.objects.create(
+            identifier="EXC-001", equipment_type=original_type, model="Model X"
+        )
+
+        response = self.client.patch(
+            "/api/catalog/equipments/EXC-001/",
+            {"equipment_type": replacement_type.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertTrue(
+            Equipment.objects.filter(
+                pk="EXC-001", equipment_type=original_type
+            ).exists()
+        )
 
     def test_equipment_number_cannot_be_changed_after_creation(self):
         equipment_type = EquipmentType.objects.create(name="Loader")

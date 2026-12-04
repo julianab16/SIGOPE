@@ -9,6 +9,7 @@ import Login from "./pages/Login";
 import OperacionOperario from "./pages/OperacionOperario";
 import ReportesOperario from "./pages/ReportesOperario";
 import UsuariosRoles from "./pages/UsuariosRoles";
+import PanelTaller from "./pages/taller/PanelTaller";
 import { alVencerSesion, api } from "./services/api";
 import type { Modulo, Sesion } from "./types";
 
@@ -26,6 +27,9 @@ const puedeConsultarCatalogo = (sesion: Sesion) =>
   sesion.esAdmin
   || ["Solo ver", "Ver y gestionar"].includes(sesion.permisos["Inspecciones"])
   || ["Solo ver", "Ver y gestionar"].includes(sesion.permisos["Catálogos y listas"]);
+
+const esJefeTaller = (sesion: Sesion) =>
+  sesion.rol === "Jefe de Taller" || sesion.permisos["Mantenimientos"] === "Ver y gestionar";
 
 export default function App() {
   const [sesion, setSesion] = useState<Sesion | null>(null);
@@ -56,6 +60,9 @@ export default function App() {
   if (sesion.debeCambiarClave) return <CambiarClave sesion={sesion} onListo={() => setSesion({ ...sesion, debeCambiarClave: false })} onSalir={() => salir()} />;
 
   if (sesion.esAdmin) return <PanelAdmin sesion={sesion} onSalir={() => salir()} />;
+
+  // El Jefe de Taller (o un rol que gestione mantenimientos) entra a su propio panel.
+  if (esJefeTaller(sesion)) return <PanelTaller sesion={sesion} onSalir={() => salir()} />;
 
   const paginasOperario = [
     ...(puedeGestionar(sesion, "Inspecciones") ? [

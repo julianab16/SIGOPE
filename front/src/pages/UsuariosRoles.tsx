@@ -94,10 +94,10 @@ function Usuarios({ roles }: { roles: Rol[] }) {
           <td className={td}><div className="flex items-center gap-3"><Iniciales u={u} /><span className="font-black">{u.nombre}</span></div></td>
           <td className={`${td} font-semibold`}>{u.documento}</td><td className={`${td} font-semibold`}>{u.usuario}</td><td className={`${td} font-bold`}>{u.rol}</td>
           <td className={td}><Status type={u.activo ? "ok" : "neutral"}>{u.activo ? "Activo" : "Inactivo"}</Status></td>
-          <td className={td}><div className="flex justify-end gap-1">
+          <td className={td}><div className="ml-auto grid w-max grid-cols-[2.5rem_2.5rem_6rem] items-center gap-1">
             <button onClick={() => abrir(u)} title="Editar" className="grid size-10 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"><Icon name="edit" size={18} /></button>
             <button onClick={() => setReset(u)} title="Restablecer contraseña" className="grid size-10 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"><Icon name="key" size={18} /></button>
-            <button onClick={() => cambiarEstado(u)} className={`h-10 rounded-lg px-3 text-xs font-black ${u.activo ? "text-red-600 hover:bg-red-50" : "text-emerald-700 hover:bg-emerald-50"}`}>{u.activo ? "Desactivar" : "Activar"}</button>
+            <button onClick={() => cambiarEstado(u)} className={`h-10 w-24 rounded-lg px-3 text-left text-xs font-black ${u.activo ? "text-red-600 hover:bg-red-50" : "text-emerald-700 hover:bg-emerald-50"}`}>{u.activo ? "Desactivar" : "Activar"}</button>
           </div></td></tr>)}</tbody>
       </table>
       {vistos.length === 0 && <p className="p-10 text-center text-sm font-semibold text-slate-400">No hay usuarios que coincidan con la búsqueda.</p>}

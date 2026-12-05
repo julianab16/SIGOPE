@@ -61,13 +61,25 @@ export default function CargaEvidencias({
   tipo,
   idRegistro,
   automatico = false,
+  existentes = 0,
+  subirArchivo,
+  onSubida,
+  ocultarSubidos = false,
 }: {
   tipo: TipoRegistroOperativo;
   idRegistro?: number;
   automatico?: boolean;
+  /** Archivos que el registro ya tiene: cuentan para el máximo de 5. */
+  existentes?: number;
+  /** Sube un archivo por otra vía (por ejemplo, el servicio del taller). Por defecto usa api.operacion. */
+  subirArchivo?: (archivo: File) => Promise<{ id: number; url: string; nombre: string }>;
+  /** Avisa cada archivo subido para que la vista lo agregue a su lista. */
+  onSubida?: (evidencia: { id: number; url: string; nombre: string }) => void;
+  /** No lista los archivos subidos (la vista ya los muestra). */
+  ocultarSubidos?: boolean;
 }) {
   const [archivos, setArchivos] = useState<File[]>([]);
-  const [subidos, setSubidos] = useState<EvidenciaAdjunta[]>([]);
+  const [subidos, setSubidos] = useState<Pick<EvidenciaAdjunta, "id" | "url" | "nombre">[]>([]);
   const [subiendo, setSubiendo] = useState(false);
   const [error, setError] = useState("");
   const cargaAutomatica = useRef<number | null>(null);
@@ -76,7 +88,7 @@ export default function CargaEvidencias({
     if (!seleccionados?.length) return;
     setError("");
     const nuevos = Array.from(seleccionados);
-    if (archivos.length + subidos.length + nuevos.length > MAX_ARCHIVOS) {
+    if (existentes + archivos.length + subidos.length + nuevos.length > MAX_ARCHIVOS) {
       setError("Puedes adjuntar hasta 5 archivos por registro.");
       return;
     }
@@ -98,8 +110,9 @@ export default function CargaEvidencias({
     setError("");
     try {
       for (const archivo of archivos) {
-        const evidencia = await api.operacion.subirEvidencia(tipo, idRegistro, archivo);
+        const evidencia = subirArchivo ? await subirArchivo(archivo) : await api.operacion.subirEvidencia(tipo, idRegistro, archivo);
         setSubidos((actuales) => [...actuales, evidencia]);
+        onSubida?.(evidencia);
         setArchivos((actuales) => actuales.filter((x) => x !== archivo));
       }
     } catch (e) {
@@ -125,7 +138,7 @@ export default function CargaEvidencias({
     </label>
     {archivos.length > 0 && <ul className="mt-3 space-y-2">{archivos.map((f) => <li key={`${f.name}-${f.lastModified}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm"><span className="min-w-0 truncate font-semibold">{f.name}</span><button type="button" disabled={subiendo} aria-label={`Quitar ${f.name}`} onClick={() => setArchivos(archivos.filter((x) => x !== f))} className="text-slate-400 hover:text-red-600 disabled:opacity-50"><Icon name="x" size={17} /></button></li>)}</ul>}
     {archivos.length > 0 && idRegistro !== undefined && <button type="button" disabled={subiendo} onClick={() => void subir()} className={`${btnPrimary} mt-3 w-full`}>{subiendo ? "Subiendo..." : "Subir evidencias"}</button>}
-    {subidos.length > 0 && <ul className="mt-3 space-y-2">{subidos.map((e) => <li key={e.id} className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><Icon name="check" size={17} /><a href={e.url} target="_blank" rel="noreferrer" className="truncate underline">{e.nombre}</a></li>)}</ul>}
+    {!ocultarSubidos && subidos.length > 0 && <ul className="mt-3 space-y-2">{subidos.map((e) => <li key={e.id} className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><Icon name="check" size={17} /><a href={e.url} target="_blank" rel="noreferrer" className="truncate underline">{e.nombre}</a></li>)}</ul>}
     {error && <p role="alert" className="mt-3 text-sm font-bold text-red-700">{error}</p>}
   </section>;
 }

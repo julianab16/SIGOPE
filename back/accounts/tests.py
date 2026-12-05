@@ -166,6 +166,17 @@ class AccountApiTests(APITestCase):
         )
         self.client.force_authenticate(self.admin)
 
+    def test_cors_preflight_allows_local_vite_port_5174(self):
+        response = self.client.options(
+            "/api/auth/login/",
+            HTTP_ORIGIN="http://localhost:5174",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="POST",
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS="content-type",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response["Access-Control-Allow-Origin"], "http://localhost:5174")
+
     def test_login_accepts_username_and_returns_permissions(self):
         self.client.force_authenticate(user=None)
 

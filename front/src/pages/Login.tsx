@@ -1,7 +1,7 @@
 // Inicio de sesión. Se muestra cuando no hay sesión: primera entrada, al cerrar sesión o cuando vence por inactividad.
 import { useState } from "react";
 import { Field, Icon, Marca, btnPrimary, input } from "../components/ui";
-import { api, usaDatosDePrueba } from "../services/api";
+import { api } from "../services/api";
 import type { Sesion } from "../types";
 
 export default function Login({ onLogin, sesionExpirada = false }: { onLogin: (s: Sesion) => void; sesionExpirada?: boolean }) {
@@ -37,7 +37,6 @@ export default function Login({ onLogin, sesionExpirada = false }: { onLogin: (s
           <button type="submit" disabled={cargando} className={`${btnPrimary} mt-6 h-14 w-full text-base`}>{cargando ? <><span className="size-5 animate-spin rounded-full border-2 border-[#2B2B2B]/25 border-t-[#2B2B2B]" />Ingresando...</> : <>Ingresar <Icon name="arrow" /></>}</button>
           <p className="mt-4 text-center text-sm font-semibold text-slate-500">¿Olvidaste tu contraseña? Pide al administrador que la restablezca.</p>
         </div>
-        {usaDatosDePrueba && <p className="mt-4 rounded-xl bg-slate-200/70 p-3 text-center text-xs font-semibold text-slate-600">Modo de prueba (sin backend): usuario <strong>pgomez</strong> · contraseña <strong>Sigope2025</strong></p>}
         <p className="mt-5 text-center text-xs font-semibold text-slate-400">SIGOPE v1.0 · Triturados el Chocho S.A.S.</p>
       </form>
     </section>

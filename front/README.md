@@ -9,6 +9,7 @@ Vistas de administración y operación de SIGOPE hechas en **React + TypeScript 
 - Operación del operario (equipos disponibles, check-in e inspección)
 - Registro de novedades e incidentes con evidencias
 - Acceso denegado (cuando el rol no tiene permiso)
+- Panel del Jefe de Taller (HU-16 a HU-24), con datos locales mientras se conecta al backend (ver más abajo)
 
 Todas las vistas son responsive (celular, tablet y computador).
 
@@ -25,7 +26,7 @@ npm run dev
 Se abre en `http://localhost:5173`.
 
 - Con `VITE_API_URL=http://localhost:8000` (valor de `.env.example`) usa el **backend real** (ver `../back/README.md`). Para administrar, entra con el superusuario creado con `createsuperuser` (usuario o cédula); para operar, usa un usuario activo con los permisos del módulo correspondientes.
-- Con `VITE_API_URL` **vacía** funciona con **datos de prueba** en memoria (los tipos, equipos y listas del Excel del cliente). Para entrar como administrador usa `pgomez`; para probar el flujo de operario usa `crodriguez`. Ambos usan la contraseña `Sigope2025`. Los cambios se pierden al recargar la página.
+- Con `VITE_API_URL` **vacía** funciona con **datos de prueba** en memoria (los tipos, equipos y listas del Excel del cliente). Para entrar como administrador usa `pgomez`; para probar el flujo de operario usa `crodriguez`; para el panel del Jefe de Taller usa `amosquera`. Los tres usan la contraseña `Sigope2025`. Los cambios se pierden al recargar la página.
 
 ## Estructura
 
@@ -35,7 +36,11 @@ src/
 ├── types.ts                Modelos de datos (Usuario, Rol, Equipo, ListaInspeccion…)
 ├── components/
 │   ├── ui.tsx              Componentes y estilos compartidos
-│   └── CargaEvidencias.tsx Carga y visualización de adjuntos operativos
+│   ├── CargaEvidencias.tsx Carga y visualización de adjuntos operativos
+│   └── taller/             Piezas del módulo Jefe de Taller
+│       ├── comunes.tsx               Chips de estado, fechas, diálogo, galería, navegación por hash
+│       ├── FormularioMantenimiento.tsx  Programar un mantenimiento (HU-18)
+│       └── DetalleMantenimiento.tsx  Detalle y acciones (HU-18 a HU-23; solo lectura en HU-24)
 ├── pages/                  Una vista por archivo
 │   ├── Login.tsx
 │   ├── CambiarClave.tsx    Cambio obligatorio de la contraseña temporal
@@ -44,11 +49,19 @@ src/
 │   ├── ListasInspeccion.tsx
 │   ├── OperacionOperario.tsx
 │   ├── ReportesOperario.tsx
-│   └── AccesoDenegado.tsx
+│   ├── AccesoDenegado.tsx
+│   └── taller/             Panel propio del Jefe de Taller
+│       ├── PanelTaller.tsx         Menú y navegación (independiente del panel de administración)
+│       ├── InicioTaller.tsx        Resumen: novedades por evaluar, trabajos abiertos, equipos detenidos
+│       ├── NovedadesTaller.tsx     HU-16 y HU-17
+│       ├── MantenimientosTaller.tsx HU-18 a HU-23
+│       └── HistorialEquipos.tsx    HU-24
 └── services/
     ├── api.ts              ← Única puerta al backend (endpoints y traducción de campos)
     ├── mockApi.ts          Backend simulado (se usa si no hay VITE_API_URL)
     ├── mockData.ts         Datos de prueba
+    ├── taller.ts           Contrato `TallerApi` del módulo de taller + implementación local
+    ├── tallerDatos.ts      Datos precargados del taller
     └── ApiError.ts         Error que devuelve el backend
 ```
 
@@ -127,7 +140,29 @@ El front también las valida, pero la fuente de verdad es el backend:
 - Al crear un usuario o restablecer su contraseña, el backend genera una **contraseña temporal** que se muestra una sola vez al administrador; el usuario debe cambiarla en su primer ingreso.
 - Los permisos del **Administrador** no se pueden cambiar: siempre tiene acceso total.
 
+## Panel del Jefe de Taller
+
+Al iniciar sesión, un usuario con rol **Jefe de Taller** (o un rol que gestione *Mantenimientos*) entra a su propio panel; el Administrador sigue viendo solo su panel de administración. El panel tiene cuatro vistas, con navegación por hash (`#inicio`, `#novedades?id=1`, `#mantenimientos?id=2`, `#mantenimientos?nuevo=1&novedad=1&equipo=CAR-3`, `#historial?equipo=CAR-5`):
+
+| Vista | HU | Qué permite |
+|---|---|---|
+| Resumen del taller | — | Indicadores y accesos rápidos a lo que requiere atención |
+| Novedades y fallas | 16, 17 | Lista con filtros (equipo, estado, fechas, solo críticas), detalle con evidencias, evaluar (preventivo/correctivo) o descartar con justificación, y programar el mantenimiento |
+| Mantenimientos | 18–23 | Lista priorizada por pestañas de estado; programar; detalle con reprogramación con motivo, responsables, iniciar/cancelar, actividades, repuestos, detalles, evidencias, finalizar (Disponible o Fuera de servicio) e historial de cambios |
+| Historial de equipos | 24 | Trayectoria cronológica por equipo, filtros por fechas y tipo, detalle en solo lectura |
+
+**No está conectado al backend.** Las vistas solo llaman a `taller.*` (`services/taller.ts`), que hoy es una implementación en memoria (`tallerLocal`) con las mismas reglas de las HU; los cambios se pierden al recargar. Para integrarlo basta con escribir otra implementación de `TallerApi` que use `/api/maintenance/*`, `/api/news/` y `/api/evidence/` (la equivalencia de cada método está al inicio de `taller.ts`) y exportarla en `taller`. Las vistas no cambian.
+
+Supuestos del panel que el backend todavía no cubre:
+
+- Evaluar o descartar una novedad (HU-17) y los estados **Evaluada** y **Descartada**.
+- Marcar la novedad originada por un ítem crítico (HU-16 CA4).
+- Listar los usuarios que pueden ser responsables (el Jefe de Taller no tiene acceso a `/api/accounts/users/`).
+- Nombres de responsables y el registro de reprogramaciones y reasignaciones en la respuesta del mantenimiento.
+- Al cancelar un mantenimiento en ejecución, el equipo vuelve a quedar Disponible.
+
 ## Pendiente fuera de este front
 
-- Los paneles de SST y Taller, y los reportes y tableros.
+- El panel de SST y los reportes y tableros.
+- Conectar el panel del Jefe de Taller al backend (ver arriba).
 - El backend aplica los permisos por módulo y el login los devuelve en `user.permissions`; la navegación operativa del operario usa esos permisos.

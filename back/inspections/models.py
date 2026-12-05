@@ -1,10 +1,8 @@
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.core.validators import FileExtensionValidator
 from django.db import models
 from django.db.models import Q
-
 from catalog.models import Equipment, InspectionChecklist
 
 
@@ -73,7 +71,6 @@ class Evidence(models.Model):
     target = GenericForeignKey("content_type", "object_id")
     file = models.FileField(
         upload_to=evidence_upload_path,
-        validators=[FileExtensionValidator(allowed_extensions=ALLOWED_EXTENSIONS)],
     )
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     uploaded_at = models.DateTimeField(auto_now_add=True)

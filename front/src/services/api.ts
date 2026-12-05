@@ -104,6 +104,9 @@ export type Api = {
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "");
 export const usaDatosDePrueba = !API_URL;
+export function urlApi(path: string) {
+  return API_URL ? new URL(path, `${API_URL}/`).toString() : path;
+}
 
 // ---------------------------------------------------------------------------
 // Formato del backend
@@ -271,6 +274,18 @@ async function http<T>(metodo: string, ruta: string, cuerpo?: unknown, campos: C
   if (r.status === 401 && !ruta.startsWith("/auth/")) { access = refresh = ""; alVencer?.(); }
   if (!r.ok) throw await crearError(r, campos);
   return (r.status === 204 ? undefined : await r.json()) as T;
+}
+
+export function solicitarApi<T>(
+  metodo: string,
+  ruta: string,
+  cuerpo?: unknown,
+  campos: Campos = {},
+): Promise<T> {
+  if (!API_URL) {
+    return Promise.reject(new ApiError(0, { detail: ["El backend no está configurado."] }));
+  }
+  return http<T>(metodo, ruta, cuerpo, campos);
 }
 
 // Los roles se identifican por nombre en el front y por código en el backend.

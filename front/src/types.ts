@@ -121,7 +121,7 @@ export type ResultadoInspeccion = {
   esCritica: boolean;
 };
 
-export type TipoRegistroOperativo = "inspection" | "news" | "incident";
+export type TipoRegistroOperativo = "inspection" | "news" | "incident" | "maintenance";
 
 export type EvidenciaAdjunta = {
   id: number;
@@ -141,6 +141,107 @@ export type TipoNovedad =
   | "mechanical_failure"
   | "unsafe_condition"
   | "damage"
-  | "environmental";
+  | "environmental"
+  | (string & {});
 
-export type SeveridadIncidente = "leve" | "media" | "grave";
+export type SeveridadIncidente = "leve" | "media" | "grave" | (string & {});
+
+// ---------------------------------------------------------------------------
+// Módulo Jefe de Taller (HU-16 a HU-24)
+// La capa services/taller.ts traduce el contrato del backend a estos modelos.
+// ---------------------------------------------------------------------------
+
+export const ESTADOS_NOVEDAD = ["Reportada", "Evaluada", "Descartada", "Atendida"] as const;
+export type EstadoNovedad = (typeof ESTADOS_NOVEDAD)[number];
+
+export const TIPOS_MANTENIMIENTO = ["Preventivo", "Correctivo"] as const;
+export type TipoMantenimiento = (typeof TIPOS_MANTENIMIENTO)[number];
+
+export const PRIORIDADES = ["Alta", "Media", "Baja"] as const;
+export type Prioridad = (typeof PRIORIDADES)[number];
+
+export const ESTADOS_MANTENIMIENTO = ["Programado", "En ejecución", "Finalizado", "Cancelado"] as const;
+export type EstadoMantenimiento = (typeof ESTADOS_MANTENIMIENTO)[number];
+
+/** Archivo adjunto a una novedad o a un mantenimiento. */
+export type Evidencia = { id: number; nombre: string; url: string; subidoPor: string; subidoEn: string };
+
+/** Evaluación del jefe de taller sobre una novedad (HU-17). */
+export type EvaluacionNovedad = {
+  descartada: boolean;
+  tipoMantenimiento: TipoMantenimiento | null; // null cuando se descarta
+  descripcion: string; // diagnóstico, o la justificación si se descarta
+  evaluadoPor: string;
+  evaluadoEn: string; // ISO
+};
+
+export type NovedadTaller = {
+  id: number;
+  equipo: string; // código del equipo
+  tipoEquipo: string;
+  tipo: TipoNovedad;
+  tipoNombre?: string;
+  descripcion: string;
+  observacion: string;
+  reportadoPor: string;
+  reportadoEn: string; // ISO
+  estado: EstadoNovedad;
+  /** Texto del ítem crítico de la inspección que originó la novedad (HU-16 CA4), o null. */
+  itemCritico: string | null;
+  evidencias: Evidencia[];
+  evaluacion: EvaluacionNovedad | null;
+  /** Mantenimiento que la atiende, si ya se programó. */
+  mantenimientoId: number | null;
+};
+
+export type FiltrosNovedades = { equipo?: string; estado?: EstadoNovedad | ""; desde?: string; hasta?: string };
+
+/** Usuario activo que puede ser responsable de un mantenimiento (HU-19). */
+export type Responsable = { id: number; nombre: string; rol: string };
+
+export type ActividadMantenimiento = { id: number; descripcion: string; fecha: string /* YYYY-MM-DD */ };
+export type MaterialMantenimiento = { id: number; descripcion: string; cantidad: number };
+
+export type CambioEstadoMantenimiento = { de: EstadoMantenimiento | null; a: EstadoMantenimiento; fecha: string; usuario: string; motivo: string };
+export type ReprogramacionMantenimiento = { fechaAnterior: string; fechaNueva: string; motivo: string; usuario: string; fecha: string };
+export type AsignacionMantenimiento = { responsables: string[]; usuario: string; fecha: string };
+
+export type Mantenimiento = {
+  id: number;
+  equipo: string; // código del equipo
+  tipoEquipo: string;
+  tipo: TipoMantenimiento;
+  fechaProgramada: string; // YYYY-MM-DD
+  prioridad: Prioridad;
+  estado: EstadoMantenimiento;
+  descripcion: string;
+  novedadId: number | null;
+  responsables: Responsable[];
+  creadoPor: string;
+  creadoEn: string; // ISO
+  actividades: ActividadMantenimiento[];
+  materiales: MaterialMantenimiento[];
+  /** Detalles escritos del trabajo realizado (HU-22). */
+  detalles: string;
+  evidencias: Evidencia[];
+  historialEstados: CambioEstadoMantenimiento[];
+  reprogramaciones: ReprogramacionMantenimiento[];
+  asignaciones: AsignacionMantenimiento[];
+  motivoCancelacion: string;
+  observacionesFinales: string;
+  finalizadoEn: string | null;
+  finalizadoPor: string | null;
+  equipoFueraDeServicio: boolean;
+};
+
+export type DatosMantenimiento = {
+  equipo: string;
+  tipo: TipoMantenimiento;
+  fechaProgramada: string;
+  prioridad: Prioridad;
+  descripcion: string;
+  novedadId: number | null;
+};
+
+export type FiltrosMantenimientos = { equipo?: string; estado?: EstadoMantenimiento | ""; prioridad?: Prioridad | ""; tipo?: TipoMantenimiento | "" };
+export type FiltrosHistorial = { desde?: string; hasta?: string; tipo?: TipoMantenimiento | "" };

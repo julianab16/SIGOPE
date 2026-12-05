@@ -52,7 +52,7 @@ Variables de `.env`:
 | `DJANGO_ALLOWED_HOSTS` | Hosts permitidos, separados por coma. |
 | `POSTGRES_*` o `DATABASE_URL` | Conexión a la base de datos. |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | Duración de los tokens. |
-| `CORS_ALLOWED_ORIGINS` | URLs del front que pueden llamar a la API (por defecto `http://localhost:5173`). |
+| `CORS_ALLOWED_ORIGINS` | URLs del front que pueden llamar a la API (por defecto puertos locales `5173` y `5174`). |
 
 ## Autenticación y permisos
 

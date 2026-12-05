@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../services/api";
+import { api, usaDatosDePrueba } from "../services/api";
+import { suiteApi } from "../services/suite";
 import type { EvidenciaAdjunta, TipoRegistroOperativo } from "../types";
 import { btnPrimary, Icon, textoError } from "./ui";
 
-const MAX_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MAX_MB = 5;
+const DEFAULT_FORMATS = ["jpg", "jpeg", "png", "pdf"];
 const MAX_ARCHIVOS = 5;
 
 function extension(nombre: string) {
@@ -11,20 +13,24 @@ function extension(nombre: string) {
 }
 
 function esImagen(archivo: File) {
-  return archivo.type.startsWith("image/") || ["jpg", "jpeg", "png"].includes(extension(archivo.name));
+  return archivo.type.startsWith("image/") || ["jpg", "jpeg", "png", "webp"].includes(extension(archivo.name));
 }
 
-function formatoPermitido(archivo: File) {
-  return ["jpg", "jpeg", "png", "pdf"].includes(extension(archivo.name));
+function formatoPermitido(archivo: File, formatos: string[]) {
+  return formatos.includes(extension(archivo.name));
 }
 
-function blobCanvas(canvas: HTMLCanvasElement, calidad: number) {
-  return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", calidad));
-}
-
-async function comprimirImagen(archivo: File) {
-  if (archivo.size <= MAX_BYTES) return archivo;
-  if (!esImagen(archivo)) throw new Error("Los archivos PDF no pueden superar 5 MB.");
+async function comprimirImagen(archivo: File, maxBytes: number, formatos: string[]) {
+  if (archivo.size <= maxBytes) return archivo;
+  if (!esImagen(archivo)) throw new Error(`Los archivos PDF no pueden superar ${Math.floor(maxBytes / (1024 * 1024))} MB.`);
+  const [mime, extensionSalida] = formatos.includes("jpg") || formatos.includes("jpeg")
+    ? ["image/jpeg", formatos.includes("jpg") ? "jpg" : "jpeg"]
+    : formatos.includes("webp")
+      ? ["image/webp", "webp"]
+      : formatos.includes("png")
+        ? ["image/png", "png"]
+        : ["", ""];
+  if (!mime) throw new Error("No se puede comprimir la imagen con los formatos permitidos. Reduce el tamaño del archivo.");
 
   let imagen: ImageBitmap;
   try {
@@ -44,14 +50,14 @@ async function comprimirImagen(archivo: File) {
       contexto.fillRect(0, 0, canvas.width, canvas.height);
       contexto.drawImage(imagen, 0, 0, canvas.width, canvas.height);
       for (let calidad = 0.88; calidad >= 0.4; calidad -= 0.12) {
-        const blob = await blobCanvas(canvas, calidad);
-        if (blob && blob.size <= MAX_BYTES) {
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mime, calidad));
+        if (blob && blob.size <= maxBytes) {
           const nombre = archivo.name.replace(/\.[^.]+$/, "") || "evidencia";
-          return new File([blob], `${nombre}.jpg`, { type: "image/jpeg", lastModified: archivo.lastModified });
+          return new File([blob], `${nombre}.${extensionSalida}`, { type: mime, lastModified: archivo.lastModified });
         }
       }
     }
-    throw new Error(`${archivo.name} sigue superando 5 MB después de comprimirlo.`);
+    throw new Error(`${archivo.name} sigue superando ${Math.floor(maxBytes / (1024 * 1024))} MB después de comprimirlo.`);
   } finally {
     imagen.close();
   }
@@ -82,7 +88,19 @@ export default function CargaEvidencias({
   const [subidos, setSubidos] = useState<Pick<EvidenciaAdjunta, "id" | "url" | "nombre">[]>([]);
   const [subiendo, setSubiendo] = useState(false);
   const [error, setError] = useState("");
+  const [maxBytes, setMaxBytes] = useState(DEFAULT_MAX_MB * 1024 * 1024);
+  const [formatos, setFormatos] = useState(DEFAULT_FORMATS);
+  const [configCargada, setConfigCargada] = useState(usaDatosDePrueba);
   const cargaAutomatica = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (usaDatosDePrueba) return;
+    suiteApi.parameters.get().then((settings) => {
+      setMaxBytes(settings.max_evidence_size_mb * 1024 * 1024);
+      setFormatos(settings.allowed_evidence_formats);
+      setConfigCargada(true);
+    }).catch((e) => setError(`No se pudo cargar la configuración de evidencias: ${textoError(e)}`));
+  }, []);
 
   const seleccionar = async (seleccionados: FileList | null) => {
     if (!seleccionados?.length) return;
@@ -95,8 +113,8 @@ export default function CargaEvidencias({
     const procesados: File[] = [];
     try {
       for (const archivo of nuevos) {
-        if (!formatoPermitido(archivo)) throw new Error("Solo se permiten archivos JPG, PNG o PDF.");
-        procesados.push(await comprimirImagen(archivo));
+        if (!formatoPermitido(archivo, formatos)) throw new Error(`Solo se permiten archivos ${formatos.map((formato) => formato.toUpperCase()).join(", ")}.`);
+        procesados.push(await comprimirImagen(archivo, maxBytes, formatos));
       }
       setArchivos((actuales) => [...actuales, ...procesados]);
     } catch (e) {
@@ -130,11 +148,11 @@ export default function CargaEvidencias({
 
   return <section className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
     <h3 className="font-black">Evidencias (opcional)</h3>
-    <p className="mt-1 text-sm text-slate-500">Hasta 5 archivos JPG, PNG o PDF, máximo 5 MB cada uno.</p>
+    <p className="mt-1 text-sm text-slate-500">Hasta 5 archivos {formatos.map((formato) => formato.toUpperCase()).join(", ")}, máximo {Math.floor(maxBytes / (1024 * 1024))} MB cada uno.</p>
     {idRegistro === undefined && <p className="mt-1 text-xs font-semibold text-slate-500">Se adjuntarán al guardar el reporte. Puedes continuar sin archivos.</p>}
     <label className="mt-4 flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:border-[#F5B800]">
-      <Icon name="plus" size={18} />Seleccionar archivos
-      <input className="sr-only" type="file" disabled={subiendo} accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
+      <Icon name="plus" size={18} />{configCargada ? "Seleccionar archivos" : "Cargando reglas de evidencia..."}
+      <input className="sr-only" type="file" disabled={subiendo || !configCargada} accept={formatos.map((formato) => `.${formato}`).join(",")} multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
     </label>
     {archivos.length > 0 && <ul className="mt-3 space-y-2">{archivos.map((f) => <li key={`${f.name}-${f.lastModified}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm"><span className="min-w-0 truncate font-semibold">{f.name}</span><button type="button" disabled={subiendo} aria-label={`Quitar ${f.name}`} onClick={() => setArchivos(archivos.filter((x) => x !== f))} className="text-slate-400 hover:text-red-600 disabled:opacity-50"><Icon name="x" size={17} /></button></li>)}</ul>}
     {archivos.length > 0 && idRegistro !== undefined && <button type="button" disabled={subiendo} onClick={() => void subir()} className={`${btnPrimary} mt-3 w-full`}>{subiendo ? "Subiendo..." : "Subir evidencias"}</button>}

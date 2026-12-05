@@ -22,6 +22,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from .models import (
     AssociatedDocument,
     CriticalAlert,
+    NewsEvaluation,
     NewsTypeCatalog,
     Notification,
     SSTAction,
@@ -144,7 +145,9 @@ class WorkshopNewsViewSet(viewsets.ReadOnlyModelViewSet):
         estado = params.get("estado")
         if estado:
             if estado.lower() == "evaluada":
-                qs = qs.filter(workshop_evaluation__isnull=False)
+                qs = qs.filter(workshop_evaluation__decision=NewsEvaluation.Decision.APPROVE_MAINTENANCE)
+            elif estado.lower() == "descartada":
+                qs = qs.filter(workshop_evaluation__decision=NewsEvaluation.Decision.DISCARD)
             else:
                 qs = qs.filter(status=estado)
 

@@ -1,7 +1,7 @@
 // Componentes y estilos compartidos (mismo estilo del mockup de Figma: amarillo #F5B800, gris #2B2B2B).
 import { useEffect, useState } from "react";
 
-export type IconName = "plus" | "search" | "x" | "check" | "users" | "shield" | "equipment" | "clipboard" | "lock" | "key" | "edit" | "up" | "down" | "trash" | "warning" | "arrow" | "info" | "logout" | "menu" | "wrench" | "calendar" | "history" | "home" | "user";
+export type IconName = "plus" | "search" | "x" | "check" | "users" | "shield" | "equipment" | "clipboard" | "lock" | "key" | "edit" | "up" | "down" | "trash" | "warning" | "arrow" | "info" | "logout" | "menu" | "wrench" | "calendar" | "history" | "home" | "user" | "bell";
 const paths: Record<IconName, JSX.Element> = {
   plus: <path d="M12 5v14M5 12h14" />,
   search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
@@ -28,6 +28,7 @@ const paths: Record<IconName, JSX.Element> = {
   history: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5M12 7v5l3 3" /></>,
   home: <><path d="m3 11 9-8 9 8" /><path d="M5 10v10h14V10M10 20v-6h4v6" /></>,
   user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
+  bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
 };
 export function Icon({ name, size = 20, className = "" }: { name: IconName; size?: number; className?: string }) {
   return <svg aria-hidden="true" className={className} fill="none" height={size} width={size} viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;

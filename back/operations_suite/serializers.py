@@ -193,6 +193,7 @@ class WorkshopNewsListSerializer(serializers.ModelSerializer):
     critical_items = serializers.SerializerMethodField()
     evidences = serializers.SerializerMethodField()
     evaluation = NewsEvaluationSerializer(source="workshop_evaluation", read_only=True)
+    maintenance_id = serializers.SerializerMethodField()
 
     class Meta:
         model = News
@@ -214,7 +215,11 @@ class WorkshopNewsListSerializer(serializers.ModelSerializer):
             "critical_items",
             "evidences",
             "evaluation",
+            "maintenance_id",
         )
+
+    def get_maintenance_id(self, obj):
+        return obj.maintenances.order_by("-created_at").values_list("pk", flat=True).first()
 
     def get_estado(self, obj):
         if hasattr(obj, "workshop_evaluation"):

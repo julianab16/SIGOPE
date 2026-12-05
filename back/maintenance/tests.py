@@ -97,6 +97,10 @@ class MaintenanceWorkflowTests(APITestCase):
         response = self.client.get(f"/api/maintenance/equipment/{self.equipment.pk}/history/?maintenance_type=correctivo")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual([row["id"] for row in response.data], [later.pk])
+        invalid_date = self.client.get(
+            f"/api/maintenance/equipment/{self.equipment.pk}/history/?date_from=no-es-fecha"
+        )
+        self.assertEqual(invalid_date.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_reschedule_updates_date_and_keeps_audit_record(self):
         response = self.client.post(
@@ -127,6 +131,51 @@ class MaintenanceWorkflowTests(APITestCase):
         self.assertEqual(same_date.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(blank_reason.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertFalse(self.maintenance.reschedules.exists())
+
+    def test_ui_contract_exposes_details_active_responsibles_and_history(self):
+        second_user = User.objects.create_user(
+            username="second-tech", password="Password-12345", document="99990002",
+            full_name="Second Technician", role=User.Role.OPERARIO,
+        )
+        self.maintenance.description = "Revisión general"
+        self.maintenance.details = "Cambiar filtros"
+        self.maintenance.save()
+        old_assignment = MaintenanceAssignment.objects.create(
+            maintenance=self.maintenance, user=self.user, assigned_by=self.user, active=False,
+        )
+        current_assignment = MaintenanceAssignment.objects.create(
+            maintenance=self.maintenance, user=second_user, assigned_by=self.user,
+        )
+
+        response = self.client.get(f"/api/maintenance/{self.maintenance.pk}/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["description"], "Revisión general")
+        self.assertEqual(response.data["details"], "Cambiar filtros")
+        self.assertEqual(response.data["responsible_users"], [second_user.pk])
+        self.assertEqual(response.data["responsible_users_detail"][0]["name"], "Second Technician")
+        self.assertEqual({row["user"] for row in response.data["assignments"]}, {self.user.pk, second_user.pk})
+        self.assertNotEqual(old_assignment.pk, current_assignment.pk)
+
+        updated = self.client.patch(
+            f"/api/maintenance/{self.maintenance.pk}/",
+            {"details": "Reemplazo de filtros"},
+            format="json",
+        )
+        self.assertEqual(updated.status_code, status.HTTP_200_OK)
+        self.assertEqual(updated.data["details"], "Reemplazo de filtros")
+
+    def test_responsibles_endpoint_returns_active_users(self):
+        inactive = User.objects.create_user(
+            username="inactive-tech", password="Password-12345", document="99990003",
+            full_name="Inactive Technician", role=User.Role.OPERARIO, is_active=False,
+        )
+
+        response = self.client.get("/api/maintenance/responsibles/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn({"id": self.user.pk, "name": self.user.full_name, "role": self.user.role_name}, response.data)
+        self.assertNotIn(inactive.pk, [row["id"] for row in response.data])
 
     def test_assign_replaces_previous_responsibles_and_rejects_invalid_users(self):
         second_user = User.objects.create_user(

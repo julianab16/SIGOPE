@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import CargaEvidencias from "../components/CargaEvidencias";
 import { Cargando, Field, Icon, Tabs, btnPrimary, card, erroresDeFormulario, input, textoError } from "../components/ui";
-import { api } from "../services/api";
+import { api, usaDatosDePrueba } from "../services/api";
+import { suiteApi } from "../services/suite";
 import type { Equipo, RegistroOperativo, SeveridadIncidente, TipoNovedad, TipoRegistroOperativo } from "../types";
 
-const TIPOS_NOVEDAD: { valor: TipoNovedad; etiqueta: string }[] = [
+const TIPOS_NOVEDAD_PRUEBA: { valor: TipoNovedad; etiqueta: string }[] = [
   { valor: "mechanical_failure", etiqueta: "Falla mecánica" },
   { valor: "unsafe_condition", etiqueta: "Condición insegura" },
   { valor: "damage", etiqueta: "Daño" },
   { valor: "environmental", etiqueta: "Observación ambiental" },
 ];
-const SEVERIDADES: { valor: SeveridadIncidente; etiqueta: string }[] = [
+const SEVERIDADES_PRUEBA: { valor: SeveridadIncidente; etiqueta: string }[] = [
   { valor: "leve", etiqueta: "Leve" },
   { valor: "media", etiqueta: "Moderado" },
   { valor: "grave", etiqueta: "Grave" },
@@ -24,6 +25,9 @@ function ahoraLocal() {
 
 export default function ReportesOperario() {
   const [equipos, setEquipos] = useState<Equipo[] | null>(null);
+  const [tiposNovedad, setTiposNovedad] = useState(TIPOS_NOVEDAD_PRUEBA);
+  const [severidades, setSeveridades] = useState(SEVERIDADES_PRUEBA);
+  const [catalogosCargados, setCatalogosCargados] = useState(usaDatosDePrueba);
   const [pestana, setPestana] = useState(() => new URLSearchParams(location.hash.split("?")[1] ?? "").get("tipo") === "incidente" ? "Incidente" : "Novedad");
   const [equipo, setEquipo] = useState(() => new URLSearchParams(location.hash.split("?")[1] ?? "").get("equipo") ?? "");
   const [tipo, setTipo] = useState<TipoNovedad>("mechanical_failure");
@@ -39,7 +43,27 @@ export default function ReportesOperario() {
   const [evidenceKey, setEvidenceKey] = useState(0);
 
   useEffect(() => {
-    api.equipos.listar().then(setEquipos).catch((e) => setError(textoError(e)));
+    const cargar = async () => {
+      try {
+        const listaEquipos = await api.equipos.listar();
+        setEquipos(listaEquipos);
+        if (usaDatosDePrueba) return;
+        const tipos = await suiteApi.catalogs.newsTypes.list(true);
+        const niveles = await suiteApi.catalogs.severities.list(true);
+        if (!tipos.length) throw new Error("No hay tipos de novedad activos. Solicita al administrador que configure el catálogo.");
+        if (!niveles.length) throw new Error("No hay severidades activas. Solicita al administrador que configure el catálogo.");
+        const listaTipos = tipos.map((item) => ({ valor: item.code, etiqueta: item.name }));
+        const listaSeveridades = niveles.map((item) => ({ valor: item.code, etiqueta: item.name }));
+        setTiposNovedad(listaTipos);
+        setSeveridades(listaSeveridades);
+        setCatalogosCargados(true);
+        setTipo((actual) => listaTipos.some((item) => item.valor === actual) ? actual : listaTipos[0].valor);
+        setSeveridad((actual) => listaSeveridades.some((item) => item.valor === actual) ? actual : listaSeveridades[0].valor);
+      } catch (e) {
+        setError(textoError(e));
+      }
+    };
+    void cargar();
   }, []);
 
   const enfocarCampo = (campo: string) => {
@@ -141,10 +165,10 @@ export default function ReportesOperario() {
       <form onSubmit={guardar} className="space-y-5 p-4 sm:p-6">
         {!registro && <>
           <Field label="Equipo *" error={erroresCampos.equipo}><select ref={(el) => { referenciasCampos.current.equipo = el; }} id="reporte-equipo" required aria-invalid={Boolean(erroresCampos.equipo)} value={equipo} onChange={(e) => cambiarCampo("equipo", () => setEquipo(e.target.value))} className={`${input} w-full ${erroresCampos.equipo ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`}><option value="">Selecciona un equipo</option>{equipos.map((x) => <option key={x.id} value={x.codigo}>{x.codigo} · {x.tipo} · {x.estado}</option>)}</select></Field>
-          {pestana === "Novedad" ? <Field label="Tipo de novedad *" error={erroresCampos.tipo}><select ref={(el) => { referenciasCampos.current.tipo = el; }} id="reporte-tipo" required aria-invalid={Boolean(erroresCampos.tipo)} value={tipo} onChange={(e) => cambiarCampo("tipo", () => setTipo(e.target.value as TipoNovedad))} className={`${input} w-full ${erroresCampos.tipo ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`}>{TIPOS_NOVEDAD.map((x) => <option key={x.valor} value={x.valor}>{x.etiqueta}</option>)}</select></Field> : <>
+          {pestana === "Novedad" ? <Field label="Tipo de novedad *" error={erroresCampos.tipo}><select ref={(el) => { referenciasCampos.current.tipo = el; }} id="reporte-tipo" required aria-invalid={Boolean(erroresCampos.tipo)} value={tipo} onChange={(e) => cambiarCampo("tipo", () => setTipo(e.target.value as TipoNovedad))} className={`${input} w-full ${erroresCampos.tipo ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`}>{tiposNovedad.map((x) => <option key={x.valor} value={x.valor}>{x.etiqueta}</option>)}</select></Field> : <>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Fecha y hora del incidente *" error={erroresCampos.ocurridoEn}><input ref={(el) => { referenciasCampos.current.ocurridoEn = el; }} id="reporte-ocurrido-en" required aria-invalid={Boolean(erroresCampos.ocurridoEn)} type="datetime-local" value={ocurridoEn} onChange={(e) => cambiarCampo("ocurridoEn", () => setOcurridoEn(e.target.value))} className={`${input} w-full ${erroresCampos.ocurridoEn ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`} /></Field>
-              <Field label="Severidad *" error={erroresCampos.severidad}><select ref={(el) => { referenciasCampos.current.severidad = el; }} id="reporte-severidad" required aria-invalid={Boolean(erroresCampos.severidad)} value={severidad} onChange={(e) => cambiarCampo("severidad", () => setSeveridad(e.target.value as SeveridadIncidente))} className={`${input} w-full ${erroresCampos.severidad ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`}>{SEVERIDADES.map((x) => <option key={x.valor} value={x.valor}>{x.etiqueta}</option>)}</select></Field>
+              <Field label="Severidad *" error={erroresCampos.severidad}><select ref={(el) => { referenciasCampos.current.severidad = el; }} id="reporte-severidad" required aria-invalid={Boolean(erroresCampos.severidad)} value={severidad} onChange={(e) => cambiarCampo("severidad", () => setSeveridad(e.target.value as SeveridadIncidente))} className={`${input} w-full ${erroresCampos.severidad ? "border-red-500 focus:border-red-500 focus:ring-red-100" : "border-slate-200"}`}>{severidades.map((x) => <option key={x.valor} value={x.valor}>{x.etiqueta}</option>)}</select></Field>
             </div>
             <p className="text-xs font-semibold text-slate-500">La fecha y hora del reporte se registran automáticamente.</p>
           </>}
@@ -159,7 +183,7 @@ export default function ReportesOperario() {
         />
         {registro
           ? <button type="button" onClick={nuevaCaptura} className="flex h-12 items-center justify-center rounded-xl border-2 border-slate-200 bg-white px-5 text-sm font-extrabold text-slate-700">Nuevo reporte</button>
-          : <button type="submit" disabled={guardando} className={`${btnPrimary} w-full sm:w-auto`}><Icon name="check" size={18} />{guardando ? "Enviando..." : `Registrar ${pestana.toLowerCase()}`}</button>}
+          : <button type="submit" disabled={guardando || !catalogosCargados} className={`${btnPrimary} w-full sm:w-auto`}><Icon name="check" size={18} />{guardando ? "Enviando..." : !catalogosCargados ? "Cargando catálogos..." : `Registrar ${pestana.toLowerCase()}`}</button>}
       </form>
     </article>
   </>;

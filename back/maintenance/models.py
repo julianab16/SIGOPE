@@ -24,6 +24,8 @@ class Maintenance(models.Model):
     equipment = models.ForeignKey(Equipment, on_delete=models.PROTECT, related_name="maintenances")
     maintenance_type = models.CharField(max_length=20, choices=MaintenanceType.choices)
     scheduled_date = models.DateField()
+    description = models.TextField(blank=True, default="")
+    details = models.TextField(blank=True, default="")
     priority = models.CharField(max_length=10, choices=Priority.choices)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.SCHEDULED)
     responsible_users = models.ManyToManyField(settings.AUTH_USER_MODEL, through="MaintenanceAssignment", through_fields=("maintenance", "user"), related_name="assigned_maintenances")

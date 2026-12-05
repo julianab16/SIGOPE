@@ -141,14 +141,14 @@ export type TipoNovedad =
   | "mechanical_failure"
   | "unsafe_condition"
   | "damage"
-  | "environmental";
+  | "environmental"
+  | (string & {});
 
-export type SeveridadIncidente = "leve" | "media" | "grave";
+export type SeveridadIncidente = "leve" | "media" | "grave" | (string & {});
 
 // ---------------------------------------------------------------------------
 // Módulo Jefe de Taller (HU-16 a HU-24)
-// Por ahora lo alimenta services/taller.ts con datos precargados. Los nombres
-// del backend (app `maintenance` y `/news/`) se traducirán ahí cuando se conecte.
+// La capa services/taller.ts traduce el contrato del backend a estos modelos.
 // ---------------------------------------------------------------------------
 
 export const ESTADOS_NOVEDAD = ["Reportada", "Evaluada", "Descartada", "Atendida"] as const;
@@ -180,6 +180,7 @@ export type NovedadTaller = {
   equipo: string; // código del equipo
   tipoEquipo: string;
   tipo: TipoNovedad;
+  tipoNombre?: string;
   descripcion: string;
   observacion: string;
   reportadoPor: string;

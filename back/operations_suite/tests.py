@@ -221,6 +221,23 @@ class OperationsSuiteApiTests(APITestCase):
 
         detail = self.client.get(f"/api/suite/workshop/news/{news.pk}/")
         self.assertEqual(detail.data["estado"], "Evaluada")
+        self.assertEqual(detail.data["maintenance_id"], Maintenance.objects.get(novedad=news).pk)
+        evaluated = self.client.get("/api/suite/workshop/news/?estado=evaluada")
+        self.assertEqual([row["id"] for row in evaluated.data], [news.pk])
+
+        discarded_news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.DAMAGE,
+            description="Rayón en cabina",
+        )
+        self.client.post(
+            f"/api/suite/workshop/news/{discarded_news.pk}/evaluate/",
+            {"decision": "descartar", "justification": "Daño superficial sin intervención."},
+            format="json",
+        )
+        discarded = self.client.get("/api/suite/workshop/news/?estado=descartada")
+        self.assertEqual([row["id"] for row in discarded.data], [discarded_news.pk])
 
     # --- HU-27 ---
     def test_hu27_sst_tracking_observations_actions_and_closing_rule(self):

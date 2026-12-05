@@ -25,7 +25,12 @@ export default function FormularioMantenimiento({ equipos, novedades, inicial = 
     setErrores((x) => { const y = { ...x }; Object.keys(cambios).forEach((k) => delete y[k]); return y; });
     setError("");
   };
-  const delEquipo = novedades.filter((n) => n.equipo === d.equipo);
+  const delEquipo = novedades.filter((n) =>
+    n.equipo === d.equipo
+    && n.estado !== "Descartada"
+    && n.estado !== "Atendida"
+    && n.mantenimientoId === null,
+  );
   const origen = novedades.find((n) => n.id === d.novedadId) ?? null;
 
   const elegirNovedad = (id: number | null) => {
@@ -58,7 +63,7 @@ export default function FormularioMantenimiento({ equipos, novedades, inicial = 
     <Field label="Novedad de origen (opcional)" error={errores.novedadId}>
       <select value={d.novedadId ?? ""} disabled={!d.equipo} onChange={(e) => elegirNovedad(e.target.value ? Number(e.target.value) : null)} className={`${input} w-full ${borde("novedadId")} disabled:bg-slate-50 disabled:text-slate-400`}>
         <option value="">{!d.equipo ? "Primero elige el equipo" : delEquipo.length ? "Sin novedad (preventivo u otro)" : "Este equipo no tiene novedades pendientes"}</option>
-        {delEquipo.map((n) => <option key={n.id} value={n.id}>#{n.id} · {TIPO_NOVEDAD[n.tipo]} · {fechaCorta(n.reportadoEn)} ({n.estado})</option>)}
+        {delEquipo.map((n) => <option key={n.id} value={n.id}>#{n.id} · {n.tipoNombre ?? TIPO_NOVEDAD[n.tipo]} · {fechaCorta(n.reportadoEn)} ({n.estado})</option>)}
       </select>
     </Field>
     {origen && <div className="rounded-xl bg-slate-50 p-4 text-sm">

@@ -89,7 +89,7 @@ export default function DetalleMantenimiento({ id, editable, onVolver, onCambio,
           <p className="mt-4 text-sm text-slate-600">{m.descripcion || <span className="text-slate-400">Sin descripción.</span>}</p>
           {novedad && <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-black">Novedad de origen #{novedad.id}</span><ChipNovedad estado={novedad.estado} />{novedad.itemCritico && <ChipCritico />}</div>
-            <p className="mt-1 text-sm text-slate-600">{TIPO_NOVEDAD[novedad.tipo]} · {novedad.descripcion}</p>
+            <p className="mt-1 text-sm text-slate-600">{novedad.tipoNombre ?? TIPO_NOVEDAD[novedad.tipo]} · {novedad.descripcion}</p>
             <p className="mt-1 text-xs text-slate-400">Reportada por {novedad.reportadoPor} el {fechaHora(novedad.reportadoEn)}</p>
           </div>}
         </Bloque>

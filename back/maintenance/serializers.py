@@ -88,6 +88,32 @@ class StatusHistorySerializer(serializers.ModelSerializer):
         fields = ("previous_status", "new_status", "changed_at", "changed_by", "changed_by_name", "reason")
 
 
+class AssignmentHistorySerializer(serializers.ModelSerializer):
+    responsible_name = serializers.CharField(source="user.full_name", read_only=True)
+    assigned_by_name = serializers.CharField(source="assigned_by.full_name", read_only=True)
+
+    class Meta:
+        model = MaintenanceAssignment
+        fields = ("id", "user", "responsible_name", "assigned_by_name", "assigned_at", "active")
+
+
+class RescheduleHistorySerializer(serializers.ModelSerializer):
+    changed_by_name = serializers.CharField(source="changed_by.full_name", read_only=True)
+
+    class Meta:
+        model = MaintenanceReschedule
+        fields = ("previous_date", "new_date", "reason", "changed_by_name", "changed_at")
+
+
+class MaintenanceResponsibleSerializer(serializers.ModelSerializer):
+    name = serializers.CharField(source="full_name", read_only=True)
+    role = serializers.CharField(source="role_name", read_only=True)
+
+    class Meta:
+        model = User
+        fields = ("id", "name", "role")
+
+
 class EvidenceSummarySerializer(serializers.ModelSerializer):
     url = serializers.FileField(source="file", read_only=True)
     uploaded_by_name = serializers.CharField(source="uploaded_by.full_name", read_only=True)
@@ -98,19 +124,29 @@ class EvidenceSummarySerializer(serializers.ModelSerializer):
 
 
 class MaintenanceSerializer(serializers.ModelSerializer):
-    responsible_users = serializers.PrimaryKeyRelatedField(many=True, read_only=True)
+    responsible_users = serializers.SerializerMethodField()
+    responsible_users_detail = serializers.SerializerMethodField()
     activities = ActivitySerializer(many=True, read_only=True)
     materials = MaterialSerializer(many=True, read_only=True)
     status_history = StatusHistorySerializer(many=True, read_only=True)
+    assignments = AssignmentHistorySerializer(many=True, read_only=True)
+    reschedules = RescheduleHistorySerializer(many=True, read_only=True)
     evidences = serializers.SerializerMethodField()
+    equipment_code = serializers.CharField(source="equipment.identifier", read_only=True)
+    equipment_type_name = serializers.CharField(source="equipment.equipment_type.name", read_only=True)
+    equipment_status = serializers.CharField(source="equipment.status", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
+    finished_by_name = serializers.CharField(source="finished_by.full_name", read_only=True, allow_null=True)
 
     class Meta:
         model = Maintenance
         fields = (
-            "id", "equipment", "maintenance_type", "scheduled_date", "priority", "status",
-            "responsible_users", "created_by", "created_at", "novedad", "cancellation_reason",
-            "final_observations", "finished_at", "finished_by", "activities", "materials",
-            "status_history", "evidences",
+            "id", "equipment", "equipment_code", "equipment_type_name", "equipment_status",
+            "maintenance_type", "scheduled_date", "description", "details", "priority", "status",
+            "responsible_users", "responsible_users_detail", "created_by", "created_by_name",
+            "created_at", "novedad", "cancellation_reason", "final_observations", "finished_at",
+            "finished_by", "finished_by_name", "activities", "materials", "status_history",
+            "assignments", "reschedules", "evidences",
         )
         read_only_fields = (
             "id", "status", "created_by", "created_at", "cancellation_reason",
@@ -124,6 +160,20 @@ class MaintenanceSerializer(serializers.ModelSerializer):
             Evidence.objects.filter(content_type=ct, object_id=instance.pk).select_related("uploaded_by"),
             many=True, context=self.context,
         ).data
+
+    def _active_responsible_users(self, instance):
+        return [
+            assignment.user
+            for assignment in instance.assignments.all()
+            if assignment.active
+        ]
+
+    def get_responsible_users(self, instance):
+        return [user.pk for user in self._active_responsible_users(instance)]
+
+    def get_responsible_users_detail(self, instance):
+        users = self._active_responsible_users(instance)
+        return MaintenanceResponsibleSerializer(users, many=True).data
 
     def validate_equipment(self, value):
         if not Equipment.objects.filter(pk=value.pk).exists():

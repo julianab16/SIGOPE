@@ -1,24 +1,5 @@
-// Servicio del módulo Jefe de Taller.
-//
-// Las vistas del taller solo llaman a `taller.*`, nunca a fetch ni a datos directos.
-// Hoy `taller` es una implementación local en memoria (no hace peticiones HTTP):
-// aplica las mismas reglas de las HU-16 a HU-24 y los cambios se pierden al
-// recargar la página.
-//
-// Para conectarlo al backend basta con escribir otra implementación de `TallerApi`
-// (como `httpApi` en api.ts) y exportarla en lugar de `tallerLocal`. Equivalencias:
-//   novedades.listar        → GET  /api/news/?equipo=&estado=&fecha_desde=&fecha_hasta=
-//   novedades.evaluar/descartar → pendiente en el backend (HU-17)
-//   mantenimientos.listar   → GET  /api/maintenance/?equipment=&status=&priority=&maintenance_type=
-//   mantenimientos.crear    → POST /api/maintenance/
-//   reprogramar             → POST /api/maintenance/{id}/reschedule/
-//   asignar                 → PUT  /api/maintenance/{id}/assign/
-//   cambiarEstado           → POST /api/maintenance/{id}/status/
-//   finalizar               → POST /api/maintenance/{id}/finish/
-//   actividades / materiales → /api/maintenance/activities/ y /api/maintenance/materials/
-//   subirEvidencia          → POST /api/evidence/ (record_type = "maintenance")
-//   historialEquipo         → GET  /api/maintenance/equipment/{codigo}/history/
-//   responsables.listar     → pendiente: el Jefe de Taller no tiene acceso a /api/accounts/users/
+// Las vistas del taller usan una sola interfaz. Con VITE_API_URL activo, sus
+// operaciones persisten en Django; sin URL configurada, usan datos de prueba.
 import type {
   ActividadMantenimiento,
   DatosMantenimiento,
@@ -36,6 +17,7 @@ import type {
   TipoMantenimiento,
 } from "../types";
 import { ApiError } from "./ApiError";
+import { api, solicitarApi, urlApi, usaDatosDePrueba } from "./api";
 import * as datos from "./tallerDatos";
 
 export type TallerApi = {
@@ -291,5 +273,400 @@ export const tallerLocal: TallerApi = {
   },
 };
 
-/** Puerta única del módulo de taller. Cambiar por la implementación HTTP al integrar. */
-export const taller: TallerApi = tallerLocal;
+type NovedadApi = {
+  id: number;
+  equipment_code: string;
+  equipment_type_name: string;
+  type: NovedadTaller["tipo"];
+  type_display: string;
+  description: string;
+  notes: string;
+  reported_at: string;
+  operator_name: string;
+  status: string;
+  originated_from_critical_item: boolean;
+  critical_items: { name: string }[];
+  evidences: { id: number; file: string | null; uploaded_by: string; uploaded_at: string }[];
+  evaluation: {
+    decision: "evaluar" | "descartar";
+    maintenance_type: string;
+    justification: string;
+    evaluated_by_name: string;
+    evaluated_at: string;
+  } | null;
+  maintenance_id: number | null;
+};
+
+type MantenimientoApi = {
+  id: number;
+  equipment: string;
+  equipment_code: string;
+  equipment_type_name: string;
+  equipment_status: string;
+  maintenance_type: string;
+  scheduled_date: string;
+  description: string;
+  details: string;
+  priority: string;
+  status: string;
+  responsible_users: number[];
+  responsible_users_detail: { id: number; name: string; role: string }[];
+  created_by_name: string;
+  created_at: string;
+  novedad: number | null;
+  cancellation_reason: string;
+  final_observations: string;
+  finished_at: string | null;
+  finished_by_name: string | null;
+  activities: { id: number; description: string; performed_on: string }[];
+  materials: { id: number; description: string; quantity: string | number }[];
+  status_history: {
+    previous_status: string | null;
+    new_status: string;
+    changed_at: string;
+    changed_by_name: string;
+    reason: string;
+  }[];
+  assignments: {
+    user: number;
+    responsible_name: string;
+    assigned_by_name: string;
+    assigned_at: string;
+    active: boolean;
+  }[];
+  reschedules: {
+    previous_date: string;
+    new_date: string;
+    reason: string;
+    changed_by_name: string;
+    changed_at: string;
+  }[];
+  evidences: {
+    id: number;
+    url: string;
+    uploaded_by_name: string;
+    uploaded_at: string;
+  }[];
+};
+
+const TIPO_MANTENIMIENTO_API: Record<TipoMantenimiento, string> = {
+  Preventivo: "preventivo",
+  Correctivo: "correctivo",
+};
+const PRIORIDAD_API = { Alta: "alta", Media: "media", Baja: "baja" } as const;
+const ESTADO_MANTENIMIENTO_API: Record<EstadoMantenimiento, string> = {
+  Programado: "programado",
+  "En ejecución": "en_ejecucion",
+  Finalizado: "finalizado",
+  Cancelado: "cancelado",
+};
+function valorApi<T extends string>(mapa: Record<string, T>, valor: string, campo: string): T {
+  const resultado = mapa[valor];
+  if (!resultado) throw new Error(`El backend devolvió un valor no reconocido para ${campo}: ${valor}`);
+  return resultado;
+}
+
+function aNovedad(n: NovedadApi): NovedadTaller {
+  const evaluacion = n.evaluation;
+  const estado: NovedadTaller["estado"] = evaluacion?.decision === "descartar"
+    ? "Descartada"
+    : evaluacion
+      ? "Evaluada"
+      : n.status === "in_review"
+        ? "Evaluada"
+      : n.status === "resolved" || n.status === "closed"
+        ? "Atendida"
+        : "Reportada";
+  return {
+    id: n.id,
+    equipo: n.equipment_code,
+    tipoEquipo: n.equipment_type_name,
+    tipo: n.type,
+    tipoNombre: n.type_display,
+    descripcion: n.description,
+    observacion: n.notes,
+    reportadoPor: n.operator_name,
+    reportadoEn: n.reported_at,
+    estado,
+    itemCritico: n.critical_items.map((item) => item.name).join(", ") || (n.originated_from_critical_item ? "Ítem crítico" : null),
+    evidencias: n.evidences.filter((e) => e.file).map((e) => ({
+      id: e.id,
+      nombre: e.file!.split("/").pop() ?? "Evidencia",
+      url: urlApi(e.file!),
+      subidoPor: e.uploaded_by,
+      subidoEn: e.uploaded_at,
+    })),
+    evaluacion: evaluacion ? {
+      descartada: evaluacion.decision === "descartar",
+      tipoMantenimiento: evaluacion.maintenance_type
+        ? valorApi(Object.fromEntries(Object.entries(TIPO_MANTENIMIENTO_API).map(([label, code]) => [code, label])) as Record<string, TipoMantenimiento>, evaluacion.maintenance_type, "tipo de mantenimiento")
+        : null,
+      descripcion: evaluacion.justification,
+      evaluadoPor: evaluacion.evaluated_by_name,
+      evaluadoEn: evaluacion.evaluated_at,
+    } : null,
+    mantenimientoId: n.maintenance_id,
+  };
+}
+
+const ESTADO_MANTENIMIENTO_FRONT = Object.fromEntries(
+  Object.entries(ESTADO_MANTENIMIENTO_API).map(([label, code]) => [code, label]),
+) as Record<string, EstadoMantenimiento>;
+const TIPO_MANTENIMIENTO_FRONT = Object.fromEntries(
+  Object.entries(TIPO_MANTENIMIENTO_API).map(([label, code]) => [code, label]),
+) as Record<string, TipoMantenimiento>;
+const PRIORIDAD_FRONT = Object.fromEntries(
+  Object.entries(PRIORIDAD_API).map(([label, code]) => [code, label]),
+) as Record<string, Mantenimiento["prioridad"]>;
+
+const CAMPOS_MANTENIMIENTO = {
+  equipment: "equipo",
+  maintenance_type: "tipo",
+  scheduled_date: "fechaProgramada",
+  priority: "prioridad",
+  novedad: "novedadId",
+  responsible_ids: "responsables",
+  reason: "motivo",
+  status: "estado",
+  description: "descripcion",
+  details: "detalles",
+  performed_on: "fecha",
+  quantity: "cantidad",
+  final_observations: "observaciones",
+  out_of_service: "fueraDeServicio",
+  date_from: "desde",
+  date_to: "hasta",
+};
+
+function aMantenimiento(m: MantenimientoApi): Mantenimiento {
+  const grupos = new Map<string, { responsables: string[]; usuario: string; fecha: string }>();
+  for (const asignacion of m.assignments) {
+    const clave = `${asignacion.assigned_at}|${asignacion.assigned_by_name}`;
+    const grupo = grupos.get(clave) ?? {
+      responsables: [],
+      usuario: asignacion.assigned_by_name,
+      fecha: asignacion.assigned_at,
+    };
+    grupo.responsables.push(asignacion.responsible_name);
+    grupos.set(clave, grupo);
+  }
+  return {
+    id: m.id,
+    equipo: m.equipment_code,
+    tipoEquipo: m.equipment_type_name,
+    tipo: valorApi(TIPO_MANTENIMIENTO_FRONT, m.maintenance_type, "tipo de mantenimiento"),
+    fechaProgramada: m.scheduled_date,
+    prioridad: valorApi(PRIORIDAD_FRONT, m.priority, "prioridad"),
+    estado: valorApi(ESTADO_MANTENIMIENTO_FRONT, m.status, "estado de mantenimiento"),
+    descripcion: m.description,
+    novedadId: m.novedad,
+    responsables: m.responsible_users_detail.map((r) => ({ id: r.id, nombre: r.name, rol: r.role })),
+    creadoPor: m.created_by_name,
+    creadoEn: m.created_at,
+    actividades: m.activities.map((a) => ({ id: a.id, descripcion: a.description, fecha: a.performed_on })),
+    materiales: m.materials.map((x) => {
+      const cantidad = Number(x.quantity);
+      if (!Number.isFinite(cantidad)) throw new Error(`Cantidad inválida en el material ${x.id}.`);
+      return { id: x.id, descripcion: x.description, cantidad };
+    }),
+    detalles: m.details,
+    evidencias: m.evidences.map((e) => ({
+      id: e.id,
+      nombre: e.url.split("/").pop() ?? "Evidencia",
+      url: urlApi(e.url),
+      subidoPor: e.uploaded_by_name,
+      subidoEn: e.uploaded_at,
+    })),
+    historialEstados: m.status_history.map((h) => ({
+      de: h.previous_status ? valorApi(ESTADO_MANTENIMIENTO_FRONT, h.previous_status, "estado anterior") : null,
+      a: valorApi(ESTADO_MANTENIMIENTO_FRONT, h.new_status, "estado nuevo"),
+      fecha: h.changed_at,
+      usuario: h.changed_by_name,
+      motivo: h.reason,
+    })),
+    reprogramaciones: m.reschedules.map((r) => ({
+      fechaAnterior: r.previous_date,
+      fechaNueva: r.new_date,
+      motivo: r.reason,
+      usuario: r.changed_by_name,
+      fecha: r.changed_at,
+    })),
+    asignaciones: [...grupos.values()],
+    motivoCancelacion: m.cancellation_reason,
+    observacionesFinales: m.final_observations,
+    finalizadoEn: m.finished_at,
+    finalizadoPor: m.finished_by_name,
+    equipoFueraDeServicio: m.equipment_status === "no_usable",
+  };
+}
+
+async function obtenerMantenimiento(id: number) {
+  return aMantenimiento(await solicitarApi<MantenimientoApi>("GET", `/maintenance/${id}/`));
+}
+
+const tallerHttp: TallerApi = {
+  equipos: { listar: () => api.equipos.listar() },
+  responsables: {
+    async listar() {
+      const responsables = await solicitarApi<{ id: number; name: string; role: string }[]>("GET", "/maintenance/responsibles/");
+      return responsables.map((r) => ({ id: r.id, nombre: r.name, rol: r.role }));
+    },
+  },
+  novedades: {
+    async listar(f = {}) {
+      const params = new URLSearchParams();
+      if (f.equipo) params.set("equipo", f.equipo);
+      if (f.estado) {
+        const estadoApi = { Reportada: "reported", Evaluada: "evaluada", Descartada: "descartada", Atendida: "resolved" } as const;
+        params.set("estado", estadoApi[f.estado]);
+      }
+      if (f.desde) params.set("fecha_desde", f.desde);
+      if (f.hasta) params.set("fecha_hasta", f.hasta);
+      const query = params.toString();
+      const novedades = await solicitarApi<NovedadApi[]>("GET", `/suite/workshop/news/${query ? `?${query}` : ""}`);
+      return novedades.map(aNovedad);
+    },
+    async obtener(id) {
+      return aNovedad(await solicitarApi<NovedadApi>("GET", `/suite/workshop/news/${id}/`));
+    },
+    async evaluar(id, { tipoMantenimiento, descripcion }) {
+      await solicitarApi("POST", `/suite/workshop/news/${id}/evaluate/`, {
+        decision: "evaluar",
+        maintenance_type: TIPO_MANTENIMIENTO_API[tipoMantenimiento],
+        justification: descripcion,
+      }, { maintenance_type: "tipoMantenimiento", justification: "descripcion" });
+      return this.obtener(id);
+    },
+    async descartar(id, justificacion) {
+      await solicitarApi("POST", `/suite/workshop/news/${id}/evaluate/`, {
+        decision: "descartar",
+        justification: justificacion,
+      }, { justification: "justificacion" });
+      return this.obtener(id);
+    },
+  },
+  mantenimientos: {
+    async listar(f = {}) {
+      const params = new URLSearchParams();
+      if (f.equipo) params.set("equipment", f.equipo);
+      if (f.estado) params.set("status", ESTADO_MANTENIMIENTO_API[f.estado]);
+      if (f.prioridad) params.set("priority", PRIORIDAD_API[f.prioridad]);
+      if (f.tipo) params.set("maintenance_type", TIPO_MANTENIMIENTO_API[f.tipo]);
+      const query = params.toString();
+      const mantenimientos = await solicitarApi<MantenimientoApi[]>("GET", `/maintenance/${query ? `?${query}` : ""}`);
+      return mantenimientos.map(aMantenimiento);
+    },
+    obtener: obtenerMantenimiento,
+    async crear(d) {
+      const creado = await solicitarApi<MantenimientoApi>("POST", "/maintenance/", {
+        equipment: d.equipo,
+        maintenance_type: TIPO_MANTENIMIENTO_API[d.tipo],
+        scheduled_date: d.fechaProgramada,
+        description: d.descripcion,
+        priority: PRIORIDAD_API[d.prioridad],
+        novedad: d.novedadId,
+      }, CAMPOS_MANTENIMIENTO);
+      return aMantenimiento(creado);
+    },
+    async reprogramar(id, fecha, motivo) {
+      const actualizado = await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/reschedule/`, {
+        scheduled_date: fecha,
+        reason: motivo,
+      }, CAMPOS_MANTENIMIENTO);
+      return aMantenimiento(actualizado);
+    },
+    async asignar(id, responsableIds) {
+      const actualizado = await solicitarApi<MantenimientoApi>("PUT", `/maintenance/${id}/assign/`, {
+        responsible_ids: responsableIds,
+      }, CAMPOS_MANTENIMIENTO);
+      return aMantenimiento(actualizado);
+    },
+    async cambiarEstado(id, estado, motivo = "") {
+      await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/status/`, {
+        status: ESTADO_MANTENIMIENTO_API[estado],
+        reason: motivo,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async guardarDetalles(id, detalles) {
+      const actualizado = await solicitarApi<MantenimientoApi>("PATCH", `/maintenance/${id}/`, { details: detalles }, CAMPOS_MANTENIMIENTO);
+      return aMantenimiento(actualizado);
+    },
+    async agregarActividad(id, actividad) {
+      await solicitarApi("POST", "/maintenance/activities/", {
+        maintenance: id,
+        description: actividad.descripcion,
+        performed_on: actividad.fecha,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async actualizarActividad(id, actividadId, actividad) {
+      await solicitarApi("PATCH", `/maintenance/activities/${actividadId}/`, {
+        description: actividad.descripcion,
+        performed_on: actividad.fecha,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async eliminarActividad(id, actividadId) {
+      await solicitarApi("DELETE", `/maintenance/activities/${actividadId}/`);
+      return obtenerMantenimiento(id);
+    },
+    async agregarMaterial(id, material) {
+      await solicitarApi("POST", "/maintenance/materials/", {
+        maintenance: id,
+        description: material.descripcion,
+        quantity: material.cantidad,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async actualizarMaterial(id, materialId, material) {
+      await solicitarApi("PATCH", `/maintenance/materials/${materialId}/`, {
+        description: material.descripcion,
+        quantity: material.cantidad,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async eliminarMaterial(id, materialId) {
+      await solicitarApi("DELETE", `/maintenance/materials/${materialId}/`);
+      return obtenerMantenimiento(id);
+    },
+    async subirEvidencia(id, archivo) {
+      const formulario = new FormData();
+      formulario.append("record_type", "maintenance");
+      formulario.append("record_id", String(id));
+      formulario.append("file", archivo);
+      const evidencia = await solicitarApi<{
+        id: number;
+        url: string;
+        uploaded_by: number;
+        uploaded_at: string;
+      }>("POST", "/evidence/", formulario, { file: "archivo", record_id: "registro" });
+      const mantenimiento = await obtenerMantenimiento(id);
+      const guardada = mantenimiento.evidencias.find((item) => item.id === evidencia.id);
+      if (!guardada) throw new Error("La evidencia se subió, pero no apareció al volver a consultar el mantenimiento.");
+      return guardada;
+    },
+    async finalizar(id, datos) {
+      await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/finish/`, {
+        final_observations: datos.observaciones,
+        out_of_service: datos.fueraDeServicio,
+      }, CAMPOS_MANTENIMIENTO);
+      return obtenerMantenimiento(id);
+    },
+    async historialEquipo(codigo, filtros = {}) {
+      const params = new URLSearchParams();
+      if (filtros.desde) params.set("date_from", filtros.desde);
+      if (filtros.hasta) params.set("date_to", filtros.hasta);
+      if (filtros.tipo) params.set("maintenance_type", TIPO_MANTENIMIENTO_API[filtros.tipo]);
+      const query = params.toString();
+      const mantenimientos = await solicitarApi<MantenimientoApi[]>(
+        "GET",
+        `/maintenance/equipment/${encodeURIComponent(codigo)}/history/${query ? `?${query}` : ""}`,
+      );
+      return mantenimientos.map(aMantenimiento);
+    },
+  },
+};
+
+/** El módulo mantiene la implementación local solo cuando el backend está deshabilitado. */
+export const taller: TallerApi = usaDatosDePrueba ? tallerLocal : tallerHttp;

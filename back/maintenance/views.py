@@ -2,16 +2,16 @@ from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.db.models import Case, IntegerField, Value, When
 from django.utils import timezone
-from rest_framework import status, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from accounts.models import Module
+from accounts.models import Module, User
 from accounts.permissions import HasModulePermission
 from catalog.models import Equipment
 from operational_reports.models import Evidence, News
 from .models import (Maintenance, MaintenanceActivity, MaintenanceAssignment, MaintenanceMaterial, MaintenanceReschedule, MaintenanceStatusHistory,)
-from .serializers import (ActivitySerializer, AssignmentSerializer, FinishSerializer, MaintenanceSerializer, MaterialSerializer, RescheduleSerializer, StatusChangeSerializer,)
+from .serializers import (ActivitySerializer, AssignmentSerializer, FinishSerializer, MaintenanceResponsibleSerializer, MaintenanceSerializer, MaterialSerializer, RescheduleSerializer, StatusChangeSerializer,)
 
 
 class MaintenanceViewSet(viewsets.ModelViewSet):
@@ -22,7 +22,8 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return Maintenance.objects.select_related("equipment", "created_by", "novedad", "finished_by").prefetch_related(
-            "responsible_users", "activities", "materials", "status_history__changed_by"
+            "responsible_users", "activities", "materials", "status_history__changed_by",
+            "assignments__user", "assignments__assigned_by", "reschedules__changed_by",
         ).annotate(
             priority_order=Case(When(priority="alta", then=Value(0)), When(priority="media", then=Value(1)), default=Value(2), output_field=IntegerField())
         ).order_by("priority_order", "scheduled_date")
@@ -45,6 +46,11 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
         maintenance = self.get_object()
         self._ensure_open(maintenance)
         return super().destroy(request, *args, **kwargs)
+
+    @action(detail=False, methods=("get",), url_path="responsibles")
+    def responsibles(self, request):
+        users = User.objects.filter(is_active=True).order_by("full_name")
+        return Response(MaintenanceResponsibleSerializer(users, many=True).data)
 
     @action(detail=True, methods=("post",))
     @transaction.atomic
@@ -144,7 +150,7 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
         try:
             start_date = serializers.DateField().run_validation(start) if start else None
             end_date = serializers.DateField().run_validation(end) if end else None
-        except Exception as exc:
+        except serializers.ValidationError as exc:
             raise ValidationError({"date": "Formato de fecha inválido. Usa YYYY-MM-DD."}) from exc
         if start_date and end_date and start_date > end_date:
             raise ValidationError({"date_from": "La fecha inicial no puede ser posterior a la fecha final."})

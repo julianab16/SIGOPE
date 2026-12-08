@@ -3,7 +3,7 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from simple_history.models import HistoricalRecords
 
-from catalog.models import Equipment
+from catalog.models import Equipment, EquipmentType
 from inspections.models import Inspection
 from maintenance.models import Maintenance
 from operational_reports.models import News
@@ -283,6 +283,47 @@ class AssociatedDocument(models.Model):
 
     class Meta:
         ordering = ("-created_at",)
+
+
+class DocumentRequirement(models.Model):
+    """Configured mandatory document categories for equipment types and operator roles."""
+
+    class EntityType(models.TextChoices):
+        EQUIPMENT = "equipment", "Equipo"
+        OPERATOR = "operator", "Operario"
+
+    entity_type = models.CharField(max_length=20, choices=EntityType.choices)
+    equipment_type = models.ForeignKey(
+        EquipmentType,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="document_requirements",
+    )
+    operator_role = models.CharField(max_length=30, blank=True, default="")
+    category = models.CharField(max_length=40, choices=AssociatedDocument.Category.choices)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(entity_type="equipment", equipment_type__isnull=False, operator_role="")
+                    | models.Q(entity_type="operator", equipment_type__isnull=True, operator_role__gt="")
+                ),
+                name="document_requirement_target_matches_type",
+            ),
+            models.UniqueConstraint(
+                fields=("equipment_type", "category"),
+                condition=models.Q(entity_type="equipment"),
+                name="unique_equipment_document_requirement",
+            ),
+            models.UniqueConstraint(
+                fields=("operator_role", "category"),
+                condition=models.Q(entity_type="operator"),
+                name="unique_operator_document_requirement",
+            ),
+        ]
+        ordering = ("entity_type", "category", "pk")
 
 
 class AssociatedDocumentVersion(models.Model):

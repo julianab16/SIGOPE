@@ -6,7 +6,7 @@ from django.utils.text import slugify
 from rest_framework import serializers
 from common.evidence import evidence_file_error
 
-from accounts.models import User
+from accounts.models import RoleModel, User
 from catalog.models import Equipment
 from inspections.models import Evidence as InspectionEvidence, Inspection, InspectionResponse
 from maintenance.models import Maintenance
@@ -16,6 +16,7 @@ from .models import (
     AssociatedDocument,
     AssociatedDocumentVersion,
     CriticalAlert,
+    DocumentRequirement,
     NewsEvaluation,
     NewsTypeCatalog,
     Notification,
@@ -527,7 +528,8 @@ class SSTEquipmentStatusSerializer(serializers.ModelSerializer):
 # HU-29: Documentos asociados a equipos y operarios
 # ==============================================================================
 class AssociatedDocumentVersionSerializer(serializers.ModelSerializer):
-    file_url = serializers.FileField(source="file", read_only=True)
+    file_url = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
     uploaded_by_name = serializers.CharField(source="uploaded_by.full_name", read_only=True)
 
     class Meta:
@@ -536,6 +538,7 @@ class AssociatedDocumentVersionSerializer(serializers.ModelSerializer):
             "id",
             "version",
             "file_url",
+            "download_url",
             "original_filename",
             "file_size",
             "issue_date",
@@ -545,11 +548,61 @@ class AssociatedDocumentVersionSerializer(serializers.ModelSerializer):
             "uploaded_at",
         )
 
+    def get_file_url(self, obj) -> str:
+        return f"/api/suite/documents/{obj.document_id}/versions/{obj.version}/view/"
+
+    def get_download_url(self, obj) -> str:
+        return f"/api/suite/documents/{obj.document_id}/versions/{obj.version}/download/"
+
 
 def _validate_document_file(file):
     error = evidence_file_error(file)
     if error:
         raise serializers.ValidationError(error)
+
+
+class DocumentRequirementSerializer(serializers.ModelSerializer):
+    equipment_type_name = serializers.CharField(source="equipment_type.name", read_only=True)
+    category_display = serializers.CharField(source="get_category_display", read_only=True)
+
+    class Meta:
+        model = DocumentRequirement
+        fields = (
+            "id", "entity_type", "equipment_type", "equipment_type_name",
+            "operator_role", "category", "category_display",
+        )
+        read_only_fields = ("id",)
+
+    def validate(self, attrs):
+        entity_type = attrs.get("entity_type", getattr(self.instance, "entity_type", None))
+        equipment_type = attrs.get("equipment_type", getattr(self.instance, "equipment_type", None))
+        operator_role = attrs.get("operator_role", getattr(self.instance, "operator_role", ""))
+        category = attrs.get("category", getattr(self.instance, "category", None))
+        if entity_type == DocumentRequirement.EntityType.EQUIPMENT:
+            if equipment_type is None or operator_role:
+                raise serializers.ValidationError(
+                    "Los requisitos de equipo requieren tipo de equipo y no aceptan rol de operario."
+                )
+        elif entity_type == DocumentRequirement.EntityType.OPERATOR:
+            if equipment_type is not None or not operator_role:
+                raise serializers.ValidationError(
+                    "Los requisitos de operario requieren un rol y no aceptan tipo de equipo."
+                )
+            if operator_role not in User.Role.values and not RoleModel.objects.filter(code=operator_role).exists():
+                raise serializers.ValidationError({"operator_role": "El rol indicado no existe."})
+        else:
+            raise serializers.ValidationError({"entity_type": "Tipo de entidad inválido."})
+
+        duplicates = DocumentRequirement.objects.filter(entity_type=entity_type, category=category)
+        if entity_type == DocumentRequirement.EntityType.EQUIPMENT:
+            duplicates = duplicates.filter(equipment_type=equipment_type)
+        else:
+            duplicates = duplicates.filter(operator_role=operator_role)
+        if self.instance:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError("Ese requisito ya está configurado para la entidad.")
+        return attrs
 
 
 class AssociatedDocumentSerializer(serializers.ModelSerializer):
@@ -560,6 +613,9 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
     versions = AssociatedDocumentVersionSerializer(many=True, read_only=True)
     is_expired = serializers.SerializerMethodField()
+    validity_status = serializers.SerializerMethodField()
+    view_url = serializers.SerializerMethodField()
+    download_url = serializers.SerializerMethodField()
     expires_within_alert_window = serializers.SerializerMethodField()
 
     class Meta:
@@ -576,6 +632,7 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
             "issue_date",
             "expiration_date",
             "is_expired",
+            "validity_status",
             "expires_within_alert_window",
             "current_version",
             "created_by",
@@ -583,11 +640,24 @@ class AssociatedDocumentSerializer(serializers.ModelSerializer):
             "created_at",
             "file",
             "versions",
+            "view_url",
+            "download_url",
         )
         read_only_fields = ("id", "current_version", "created_by", "created_at")
 
     def get_is_expired(self, obj) -> bool:
         return bool(obj.expiration_date and obj.expiration_date < timezone.localdate())
+
+    def get_validity_status(self, obj) -> str | None:
+        if obj.expiration_date is None:
+            return None
+        return "Vencido" if obj.expiration_date < timezone.localdate() else "Vigente"
+
+    def get_view_url(self, obj) -> str:
+        return f"/api/suite/documents/{obj.pk}/view/"
+
+    def get_download_url(self, obj) -> str:
+        return f"/api/suite/documents/{obj.pk}/download/"
 
     def get_expires_within_alert_window(self, obj) -> bool:
         if not obj.expiration_date:

@@ -4,6 +4,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     AssociatedDocumentViewSet,
     CriticalAlertViewSet,
+    DashboardView,
+    DocumentRequirementViewSet,
     NewsTypeCatalogViewSet,
     NotificationViewSet,
     SSTActionCreateView,
@@ -23,10 +25,12 @@ router.register("catalogs/severities", SeverityCatalogViewSet, basename="suite-s
 router.register("workshop/news", WorkshopNewsViewSet, basename="suite-workshop-news")
 router.register("sst/equipments-status", SSTEquipmentStatusViewSet, basename="suite-sst-equipments")
 router.register("documents", AssociatedDocumentViewSet, basename="suite-documents")
+router.register("document-requirements", DocumentRequirementViewSet, basename="suite-document-requirements")
 router.register("notifications", NotificationViewSet, basename="suite-notifications")
 router.register("critical-alerts", CriticalAlertViewSet, basename="suite-critical-alerts")
 
 urlpatterns = [
+    path("dashboard/", DashboardView.as_view(), name="suite-dashboard"),
     path("", include(router.urls)),
     path("parameters/", SystemParameterView.as_view(), name="suite-parameters"),
     path("parameters/history/", SystemParameterHistoryView.as_view(), name="suite-parameters-history"),

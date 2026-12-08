@@ -397,6 +397,53 @@ usuario autenticado se guarda como `performed_by` y la versión como
 `checklist_version`. Administrador, Jefe de Taller, SST y los roles con
 "Solo ver" en Inspecciones ven todas; los demás, solo las suyas.
 
+### Consulta documental por equipo u operario (HU-30)
+
+Estas rutas requieren permiso de lectura en el módulo `documents`:
+
+| Método y ruta | Uso |
+| --- | --- |
+| `GET /api/suite/documents/grouped/?equipo={identificador}` | Consulta los documentos del equipo, agrupados por categoría. |
+| `GET /api/suite/documents/grouped/?operario={id_o_cédula}` | Consulta los documentos del operario, agrupados por categoría. |
+| `GET /api/suite/documents/{id}/view/` | Visualiza el archivo de la versión vigente. |
+| `GET /api/suite/documents/{id}/download/` | Descarga el archivo de la versión vigente. |
+| `GET /api/suite/documents/{id}/versions/{versión}/view/` | Visualiza una versión específica. |
+| `GET /api/suite/documents/{id}/versions/{versión}/download/` | Descarga una versión específica. |
+
+La respuesta documental informa `Vigente` o `Vencido` según la fecha local del
+proyecto; `validity_status` es `null` cuando el documento no tiene vencimiento.
+Los enlaces de archivo usan las rutas protegidas de la API.
+
+### Requisitos documentales pendientes (HU-31)
+
+No hay categorías obligatorias predeterminadas. Un usuario con permiso de
+gestión en `documents` configura las categorías aplicables en
+`/api/suite/document-requirements/`, indicando `entity_type` (`equipment` o
+`operator`), la categoría y el tipo de equipo o rol correspondiente. Así se
+evitan reglas obligatorias no definidas por el negocio.
+
+`GET /api/suite/documents/pending/` compara esa configuración con los
+documentos actuales. Acepta `equipo`, `operario` (ID o cédula), `entity_type`,
+`categoria`, `motivo` (`missing` o `expired`) y `search`; los filtros se pueden
+combinar. La respuesta incluye `count`, `missing_count`, `expired_count`,
+`requirements_configured` y `results`. Un documento sin fecha de vencimiento
+se considera existente y no vencido. La consulta se recalcula en cada petición,
+por lo que una carga vigente satisface el requisito de inmediato.
+
+### Tablero de indicadores (HU-34)
+
+`GET /api/suite/dashboard/` entrega en una sola respuesta `generated_at` e
+`indicators`: inspecciones de hoy, novedades abiertas, incidentes agrupados por
+severidad, equipos por estado, mantenimientos programados y en ejecución, y
+alertas activas. Los conteos se calculan directamente sobre los modelos
+operativos; el endpoint responde con `Cache-Control: no-store, max-age=0` para
+que cada consulta lea los valores actuales. El cliente puede consultar con la
+frecuencia requerida por S-09.
+
+Acceden administradores, SST con permiso SST y roles de solo lectura. Los
+indicadores se limitan además a los módulos que el rol puede consultar:
+inspecciones, incidentes, reportes, mantenimientos y SST.
+
 ### Documentación interactiva
 
 - OpenAPI JSON: `GET /api/schema/`

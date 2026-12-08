@@ -18,8 +18,9 @@ from catalog.models import (
 )
 from maintenance.models import Maintenance
 from operational_reports.models import Incident, News
+from inspections.models import Inspection
 
-from .models import AssociatedDocument, CriticalAlert, Notification, SSTTracking, SystemParameter
+from .models import AssociatedDocument, CriticalAlert, Notification, SeverityCatalog, SSTTracking, SystemParameter
 
 
 class OperationsSuiteApiTests(APITestCase):
@@ -340,6 +341,340 @@ class OperationsSuiteApiTests(APITestCase):
         self.assertEqual(replace_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(replace_resp.data["current_version"], 2)
         self.assertEqual(len(replace_resp.data["versions"]), 2)
+
+    def test_hu30_grouped_documents_status_and_protected_file_access(self):
+        self.client.force_authenticate(self.admin)
+        today = timezone.localdate()
+        created = []
+        for target_field, target_value, title, expiration in (
+            ("equipment", self.equipment.identifier, "SOAT equipo", today.isoformat()),
+            ("operator", self.operario.pk, "Licencia operario", (today - timedelta(days=1)).isoformat()),
+            ("operator", self.operario.pk, "Certificado sin vencimiento", ""),
+        ):
+            payload = {
+                "title": title,
+                "category": "soat" if target_field == "equipment" else "licencia",
+                target_field: target_value,
+                "issue_date": (today - timedelta(days=30)).isoformat(),
+                "file": SimpleUploadedFile(f"{title}.pdf", b"%PDF-1.4 document", content_type="application/pdf"),
+            }
+            if expiration:
+                payload["expiration_date"] = expiration
+            response = self.client.post("/api/suite/documents/", payload, format="multipart")
+            self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+            created.append(response.data)
+
+        equipment_docs = self.client.get(
+            f"/api/suite/documents/grouped/?equipo={self.equipment.identifier}"
+        )
+        self.assertEqual(equipment_docs.status_code, status.HTTP_200_OK)
+        equipment_document = equipment_docs.data["categories"][0]["documents"][0]
+        self.assertEqual(equipment_document["validity_status"], "Vigente")
+
+        operator_docs = self.client.get(
+            f"/api/suite/documents/grouped/?operario={self.operario.document}"
+        )
+        self.assertEqual(operator_docs.status_code, status.HTTP_200_OK)
+        grouped = {row["category"]: row["documents"] for row in operator_docs.data["categories"]}
+        statuses = {row["title"]: row["validity_status"] for row in grouped["licencia"]}
+        self.assertEqual(statuses["Licencia operario"], "Vencido")
+        self.assertIsNone(statuses["Certificado sin vencimiento"])
+
+        document_id = created[0]["id"]
+        viewed = self.client.get(f"/api/suite/documents/{document_id}/view/")
+        downloaded = self.client.get(f"/api/suite/documents/{document_id}/download/")
+        version_viewed = self.client.get(created[0]["versions"][0]["file_url"])
+        self.assertEqual(viewed.status_code, status.HTTP_200_OK)
+        self.assertTrue(viewed["Content-Disposition"].startswith("inline;"))
+        self.assertEqual(downloaded.status_code, status.HTTP_200_OK)
+        self.assertTrue(downloaded["Content-Disposition"].startswith("attachment;"))
+        self.assertIn("SOAT equipo.pdf", downloaded["Content-Disposition"])
+        self.assertEqual(version_viewed.status_code, status.HTTP_200_OK)
+        viewed.close()
+        downloaded.close()
+        version_viewed.close()
+
+        self.client.force_authenticate(self.operario)
+        denied = self.client.get(f"/api/suite/documents/{document_id}/download/")
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hu30_grouped_documents_validates_target_and_not_found(self):
+        self.client.force_authenticate(self.sst)
+        self.assertEqual(
+            self.client.get("/api/suite/documents/grouped/").status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+        missing_equipment = self.client.get("/api/suite/documents/grouped/?equipo=NO-EXISTE")
+        self.assertEqual(missing_equipment.status_code, status.HTTP_404_NOT_FOUND)
+        missing_operator = self.client.get("/api/suite/documents/grouped/?operario=999999")
+        self.assertEqual(missing_operator.status_code, status.HTTP_404_NOT_FOUND)
+        missing_document = self.client.get("/api/suite/documents/999999/download/")
+        self.assertEqual(missing_document.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_hu31_pending_documents_use_explicit_requirements_and_update_after_upload(self):
+        self.client.force_authenticate(self.admin)
+        unconfigured = self.client.get("/api/suite/documents/pending/")
+        self.assertEqual(unconfigured.status_code, status.HTTP_200_OK)
+        self.assertFalse(unconfigured.data["requirements_configured"])
+        self.assertEqual(unconfigured.data["count"], 0)
+
+        equipment_requirement = self.client.post(
+            "/api/suite/document-requirements/",
+            {
+                "entity_type": "equipment",
+                "equipment_type": self.eq_type.pk,
+                "category": "soat",
+            },
+            format="json",
+        )
+        operator_requirement = self.client.post(
+            "/api/suite/document-requirements/",
+            {"entity_type": "operator", "operator_role": User.Role.OPERARIO, "category": "licencia"},
+            format="json",
+        )
+        self.assertEqual(equipment_requirement.status_code, status.HTTP_201_CREATED, equipment_requirement.data)
+        self.assertEqual(operator_requirement.status_code, status.HTTP_201_CREATED, operator_requirement.data)
+        duplicate_requirement = self.client.post(
+            "/api/suite/document-requirements/",
+            {
+                "entity_type": "equipment",
+                "equipment_type": self.eq_type.pk,
+                "category": "soat",
+            },
+            format="json",
+        )
+        self.assertEqual(duplicate_requirement.status_code, status.HTTP_400_BAD_REQUEST)
+
+        pending = self.client.get("/api/suite/documents/pending/")
+        self.assertTrue(pending.data["requirements_configured"])
+        self.assertEqual(pending.data["count"], 2)
+        self.assertEqual(pending.data["missing_count"], 2)
+        self.assertEqual({row["reason"] for row in pending.data["results"]}, {"missing"})
+        operator_pending = self.client.get(
+            f"/api/suite/documents/pending/?operario={self.operario.document}"
+        )
+        self.assertEqual(operator_pending.data["count"], 1)
+        search_pending = self.client.get("/api/suite/documents/pending/?search=EXC-001")
+        self.assertEqual(search_pending.data["count"], 1)
+
+        today = timezone.localdate()
+        expired_upload = self.client.post(
+            "/api/suite/documents/",
+            {
+                "title": "SOAT vencido",
+                "category": "soat",
+                "equipment": self.equipment.identifier,
+                "issue_date": (today - timedelta(days=365)).isoformat(),
+                "expiration_date": (today - timedelta(days=1)).isoformat(),
+                "file": SimpleUploadedFile("soat-vencido.pdf", b"%PDF expired", content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(expired_upload.status_code, status.HTTP_201_CREATED, expired_upload.data)
+        pending = self.client.get("/api/suite/documents/pending/?equipo=EXC-001")
+        self.assertEqual(pending.data["count"], 1)
+        self.assertEqual(pending.data["expired_count"], 1)
+        self.assertEqual(pending.data["results"][0]["reason"], "expired")
+        self.assertEqual(pending.data["results"][0]["document_name"], "SOAT vencido")
+
+        valid_upload = self.client.post(
+            "/api/suite/documents/",
+            {
+                "title": "Licencia vigente",
+                "category": "licencia",
+                "operator": self.operario.pk,
+                "issue_date": today.isoformat(),
+                "expiration_date": (today + timedelta(days=365)).isoformat(),
+                "file": SimpleUploadedFile("licencia.pdf", b"%PDF valid", content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(valid_upload.status_code, status.HTTP_201_CREATED, valid_upload.data)
+        all_pending = self.client.get("/api/suite/documents/pending/")
+        self.assertEqual(all_pending.data["count"], 1)
+        self.assertEqual(all_pending.data["results"][0]["reason"], "expired")
+
+        filtered = self.client.get(
+            "/api/suite/documents/pending/?categoria=soat&motivo=expired&tipo_entidad=equipment"
+        )
+        self.assertEqual(filtered.data["count"], 1)
+        self.assertEqual(filtered.data["expired_count"], 1)
+        no_match = self.client.get("/api/suite/documents/pending/?motivo=missing")
+        self.assertEqual(no_match.data["count"], 0)
+
+        valid_equipment_upload = self.client.post(
+            "/api/suite/documents/",
+            {
+                "title": "SOAT vigente",
+                "category": "soat",
+                "equipment": self.equipment.identifier,
+                "issue_date": today.isoformat(),
+                "expiration_date": (today + timedelta(days=365)).isoformat(),
+                "file": SimpleUploadedFile("soat-vigente.pdf", b"%PDF valid", content_type="application/pdf"),
+            },
+            format="multipart",
+        )
+        self.assertEqual(valid_equipment_upload.status_code, status.HTTP_201_CREATED, valid_equipment_upload.data)
+        complete = self.client.get("/api/suite/documents/pending/")
+        self.assertEqual(complete.data["count"], 0)
+
+    def test_hu31_requirement_validation_and_permissions(self):
+        self.client.force_authenticate(self.admin)
+        invalid = self.client.post(
+            "/api/suite/document-requirements/",
+            {"entity_type": "equipment", "category": "soat"},
+            format="json",
+        )
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        invalid_filter = self.client.get("/api/suite/documents/pending/?motivo=unknown")
+        self.assertEqual(invalid_filter.status_code, status.HTTP_400_BAD_REQUEST)
+        missing_equipment = self.client.get("/api/suite/documents/pending/?equipo=NO-EXISTE")
+        self.assertEqual(missing_equipment.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.client.force_authenticate(self.operario)
+        self.assertEqual(
+            self.client.get("/api/suite/documents/pending/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        denied_config = self.client.post(
+            "/api/suite/document-requirements/",
+            {"entity_type": "equipment", "equipment_type": self.eq_type.pk, "category": "soat"},
+            format="json",
+        )
+        self.assertEqual(denied_config.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hu34_dashboard_returns_live_aggregated_indicators_for_sst_and_readonly(self):
+        checklist = InspectionChecklist.objects.create(
+            identifier="DASH-CHECK", name="Lista tablero"
+        )
+        inspection = Inspection.objects.create(
+            equipment=self.equipment,
+            checklist=checklist,
+            checklist_version=1,
+            performed_by=self.operario,
+            status=Inspection.Status.COMPLETED,
+        )
+        News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.DAMAGE,
+            description="Novedad abierta para tablero",
+        )
+        Incident.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            occurred_at=timezone.now(),
+            description="Incidente grave para tablero",
+            severity=Incident.Severity.HIGH,
+        )
+        SeverityCatalog.objects.create(code="critica", name="Crítica", level=4)
+        Incident.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            occurred_at=timezone.now(),
+            description="Incidente de severidad configurable",
+            severity="critica",
+        )
+        Equipment.objects.create(
+            identifier="EXC-002",
+            equipment_type=self.eq_type,
+            model="CAT 320",
+            status=Equipment.Status.NOT_USABLE,
+        )
+        Maintenance.objects.create(
+            equipment=self.equipment,
+            maintenance_type=Maintenance.MaintenanceType.PREVENTIVE,
+            scheduled_date=timezone.localdate(),
+            priority=Maintenance.Priority.MEDIUM,
+            created_by=self.admin,
+            status=Maintenance.Status.SCHEDULED,
+        )
+        Maintenance.objects.create(
+            equipment=self.equipment,
+            maintenance_type=Maintenance.MaintenanceType.CORRECTIVE,
+            scheduled_date=timezone.localdate(),
+            priority=Maintenance.Priority.HIGH,
+            created_by=self.admin,
+            status=Maintenance.Status.IN_PROGRESS,
+        )
+        CriticalAlert.objects.create(
+            inspection=inspection,
+            equipment=self.equipment,
+            failed_items=[{"item": "freno"}],
+            reported_by=self.operario,
+            status=CriticalAlert.Status.PENDING,
+            is_highlighted=True,
+        )
+
+        self.client.force_authenticate(self.sst)
+        response = self.client.get("/api/suite/dashboard/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data["indicators"]
+        self.assertEqual(data["inspections_today"], 1)
+        self.assertEqual(data["open_news"], 1)
+        self.assertEqual(
+            {row["severity"]: row["total"] for row in data["incidents_by_severity"]}["grave"],
+            1,
+        )
+        custom_severity = next(
+            row for row in data["incidents_by_severity"] if row["severity"] == "critica"
+        )
+        self.assertEqual(custom_severity["label"], "Crítica")
+        self.assertEqual(custom_severity["total"], 1)
+        self.assertEqual(
+            {row["status"]: row["total"] for row in data["equipment_by_status"]}["no_usable"],
+            1,
+        )
+        self.assertEqual(data["maintenance_scheduled"], 1)
+        self.assertEqual(data["maintenance_in_progress"], 1)
+        self.assertEqual(data["active_alerts"], 1)
+        self.assertIn("generated_at", response.data)
+        self.assertEqual(response["Cache-Control"], "no-store, max-age=0")
+
+        read_only = User.objects.create_user(
+            username="gerencia", password="Gerencia-password-123",
+            document="90000005", full_name="Gerencia", role=User.Role.LECTURA,
+        )
+        self.client.force_authenticate(read_only)
+        readonly_response = self.client.get("/api/suite/dashboard/")
+        self.assertEqual(readonly_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(readonly_response.data["indicators"]["open_news"], 1)
+
+        self.client.force_authenticate(self.admin)
+        Inspection.objects.create(
+            equipment=self.equipment,
+            checklist=checklist,
+            checklist_version=1,
+            performed_by=self.operario,
+        )
+        refreshed = self.client.get("/api/suite/dashboard/")
+        self.assertEqual(refreshed.data["indicators"]["inspections_today"], 2)
+
+    def test_hu34_dashboard_permissions_and_empty_indicators(self):
+        self.client.force_authenticate(self.sst)
+        empty = self.client.get("/api/suite/dashboard/")
+        self.assertEqual(empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(empty.data["indicators"]["open_news"], 0)
+        self.assertEqual(empty.data["indicators"]["maintenance_scheduled"], 0)
+        self.assertTrue(all(
+            row["total"] == 0 for row in empty.data["indicators"]["incidents_by_severity"]
+        ))
+
+        self.client.force_authenticate(self.jefe)
+        self.assertEqual(
+            self.client.get("/api/suite/dashboard/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(self.operario)
+        self.assertEqual(
+            self.client.get("/api/suite/dashboard/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(None)
+        self.assertEqual(
+            self.client.get("/api/suite/dashboard/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
 
     # --- HU-32 & HU-33 ---
     def test_hu32_hu33_notifications_and_critical_alert_lifecycle(self):

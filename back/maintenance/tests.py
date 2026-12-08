@@ -1,4 +1,7 @@
+import csv
+import json
 from datetime import date
+from io import StringIO
 
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -101,6 +104,103 @@ class MaintenanceWorkflowTests(APITestCase):
             f"/api/maintenance/equipment/{self.equipment.pk}/history/?date_from=no-es-fecha"
         )
         self.assertEqual(invalid_date.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_maintenance_report_filters_real_records_and_exports_csv_and_json(self):
+        MaintenanceAssignment.objects.create(
+            maintenance=self.maintenance,
+            user=self.user,
+            assigned_by=self.user,
+        )
+        MaintenanceActivity.objects.create(
+            maintenance=self.maintenance,
+            description="Cambio de filtro y revisión",
+            performed_on=date(2026, 11, 30),
+        )
+        MaintenanceMaterial.objects.create(
+            maintenance=self.maintenance,
+            description="Filtro de aceite",
+            quantity="1.000",
+        )
+        self.maintenance.description = "=HYPERLINK(\"https://example.invalid\")"
+        self.maintenance.details = "Trabajo preventivo completado"
+        self.maintenance.save(update_fields=("description", "details"))
+
+        filters = (
+            "equipment=CAM-HU20&maintenance_type=preventivo&status=programado"
+            "&date_from=2026-11-30&date_to=2026-11-30&responsible={}".format(self.user.pk)
+        )
+        report = self.client.get(f"/api/maintenance/reports/?{filters}")
+        self.assertEqual(report.status_code, status.HTTP_200_OK)
+        self.assertEqual(report.data["count"], 1)
+        self.assertEqual(report.data["results"][0]["equipment_code"], "CAM-HU20")
+        self.assertEqual(report.data["results"][0]["equipment_status"], Equipment.Status.USABLE)
+        self.assertEqual(
+            report.data["results"][0]["activities"][0]["description"],
+            "Cambio de filtro y revisión",
+        )
+        self.assertEqual(
+            report.data["results"][0]["materials"][0]["description"],
+            "Filtro de aceite",
+        )
+
+        empty = self.client.get(
+            "/api/maintenance/reports/?date_from=2026-12-01&date_to=2026-12-31"
+        )
+        self.assertEqual(empty.status_code, status.HTTP_200_OK)
+        self.assertEqual(empty.data["count"], 0)
+        self.assertEqual(empty.data["results"], [])
+
+        json_export = self.client.get(
+            f"/api/maintenance/reports/export/?{filters}&formato=json"
+        )
+        self.assertEqual(json_export.status_code, status.HTTP_200_OK)
+        self.assertTrue(json_export["Content-Disposition"].endswith(".json\""))
+        self.assertEqual(json.loads(json_export.content)["results"], report.data["results"])
+
+        csv_export = self.client.get(f"/api/maintenance/reports/export/?{filters}&formato=csv")
+        self.assertEqual(csv_export.status_code, status.HTTP_200_OK)
+        self.assertTrue(csv_export["Content-Disposition"].endswith(".csv\""))
+        csv_rows = list(csv.reader(StringIO(csv_export.content.decode("utf-8-sig"))))
+        self.assertEqual(len(csv_rows), 2)
+        self.assertIn("equipment_code", csv_rows[0])
+        description_index = csv_rows[0].index("description")
+        self.assertTrue(csv_rows[1][description_index].startswith("'=HYPERLINK"))
+
+    def test_maintenance_report_validates_filters_and_uses_existing_permissions(self):
+        invalid_date = self.client.get("/api/maintenance/reports/?date_from=ayer")
+        self.assertEqual(invalid_date.status_code, status.HTTP_400_BAD_REQUEST)
+        reversed_range = self.client.get(
+            "/api/maintenance/reports/?date_from=2026-12-10&date_to=2026-12-01"
+        )
+        self.assertEqual(reversed_range.status_code, status.HTTP_400_BAD_REQUEST)
+        missing_equipment = self.client.get("/api/maintenance/reports/?equipment=NO-EXISTE")
+        self.assertEqual(missing_equipment.status_code, status.HTTP_404_NOT_FOUND)
+        unsupported_format = self.client.get("/api/maintenance/reports/export/?formato=xlsx")
+        self.assertEqual(unsupported_format.status_code, status.HTTP_400_BAD_REQUEST)
+
+        workshop_user = User.objects.create_user(
+            username="jefe-taller", password="Password-12345", document="99990002",
+            full_name="Jefe Taller", role=User.Role.JEFE_TALLER,
+        )
+        self.client.force_authenticate(workshop_user)
+        self.assertEqual(
+            self.client.get("/api/maintenance/reports/").status_code,
+            status.HTTP_200_OK,
+        )
+        operator = User.objects.create_user(
+            username="operator", password="Password-12345", document="99990003",
+            full_name="Operario", role=User.Role.OPERARIO,
+        )
+        self.client.force_authenticate(operator)
+        self.assertEqual(
+            self.client.get("/api/maintenance/reports/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(None)
+        self.assertEqual(
+            self.client.get("/api/maintenance/reports/export/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
 
     def test_reschedule_updates_date_and_keeps_audit_record(self):
         response = self.client.post(

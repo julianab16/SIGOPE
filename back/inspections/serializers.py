@@ -80,13 +80,28 @@ class CheckInCloseSerializer(serializers.Serializer):
 
 
 class InspectionResponseSerializer(serializers.ModelSerializer):
+    position = serializers.SerializerMethodField()
     item_name = serializers.CharField(source="item.name", read_only=True)
     item_is_critical = serializers.BooleanField(source="item.is_critical", read_only=True)
     category_name = serializers.CharField(source="item.category.name", read_only=True)
 
     class Meta:
         model = InspectionResponse
-        fields = ("item", "item_name", "category_name", "item_is_critical", "result", "notes")
+        fields = (
+            "item", "position", "item_name", "category_name", "item_is_critical",
+            "result", "notes",
+        )
+
+    def get_position(self, obj):
+        inspection = obj.inspection
+        positions = getattr(inspection, "_checklist_item_positions", None)
+        if positions is None:
+            positions = {
+                order.item_id: order.position
+                for order in inspection.checklist.checklistitemorder_set.all()
+            }
+            inspection._checklist_item_positions = positions
+        return positions.get(obj.item_id)
 
 
 class InspectionSerializer(serializers.ModelSerializer):

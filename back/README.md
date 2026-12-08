@@ -397,6 +397,40 @@ usuario autenticado se guarda como `performed_by` y la versión como
 `checklist_version`. Administrador, Jefe de Taller, SST y los roles con
 "Solo ver" en Inspecciones ven todas; los demás, solo las suyas.
 
+#### Inspección asistida por voz (HU-15)
+
+La lectura y el dictado se realizan en el navegador; el backend no recibe ni
+almacena audio. Para presentar los ítems en orden, consulta
+`GET /api/catalog/checklists/{identifier}/`; la respuesta incluye secciones,
+texto, identificador y clasificación crítica de cada ítem.
+
+Envía las respuestas mediante el mismo `POST /api/inspections/records/` que usa
+la inspección estándar. El texto dictado y corregido se envía en `notes`:
+
+```json
+{
+  "equipment": "CAM-01",
+  "checklist": "CHK-CAMIONETAS",
+  "responses": [
+    {"item": "ITEM-01", "result": "does_not_comply", "notes": "Fuga en la manguera"}
+  ]
+}
+```
+
+Para revisar antes de finalizar, usa el flujo existente de check-in: crea una
+inspección `in_progress` ligada al check-in, consulta
+`GET /api/inspections/records/{id}/` para recuperar las respuestas y luego
+cierra el check-in. El cierre cambia la inspección a `completed` y dispara las
+alertas críticas existentes. La inspección `in_progress` también debe contener
+una respuesta para cada ítem, conforme a la validación actual.
+
+Si el operario desea registrar una novedad, usa el endpoint existente
+`POST /api/news/` con el equipo, tipo activo y descripción; puede enviarse
+`source_inspection` si la inspección contiene al menos un ítem `does_not_comply`.
+El texto editado se conserva en la respuesta del ítem y la novedad queda
+vinculada a la inspección. La ausencia de APIs de voz en el navegador se
+gestiona en el frontend usando el mismo flujo estándar de guardado.
+
 ### Consulta documental por equipo u operario (HU-30)
 
 Estas rutas requieren permiso de lectura en el módulo `documents`:
@@ -443,6 +477,14 @@ frecuencia requerida por S-09.
 Acceden administradores, SST con permiso SST y roles de solo lectura. Los
 indicadores se limitan además a los módulos que el rol puede consultar:
 inspecciones, incidentes, reportes, mantenimientos y SST.
+
+### Resumen de uso de la plataforma (HU-08)
+
+`GET /api/accounts/platform-summary/` es exclusivo para administradores y
+devuelve `active_users_by_role`, `equipment_by_status` e
+`inspections_this_month`. Los roles definidos sin usuarios activos y los
+estados definidos sin equipos se incluyen con total cero. El período de
+inspecciones es el mes calendario actual según la zona horaria del proyecto.
 
 ### Documentación interactiva
 
@@ -639,7 +681,13 @@ curl "$BASE/api/inspections/evidence/15/" -H "$AUTH"
 | `GET`, `PATCH`, `DELETE` | `/api/maintenance/activities/{id}/` | Consulta o modifica/elimina actividad mientras el mantenimiento esté abierto. |
 | `GET`, `POST` | `/api/maintenance/materials/` | Consulta o registra materiales; al crear requiere `maintenance`, `description` y `quantity` positiva. |
 | `GET`, `PATCH`, `DELETE` | `/api/maintenance/materials/{id}/` | Consulta o modifica/elimina material mientras el mantenimiento esté abierto. |
+| `GET` | `/api/maintenance/reports/` | Genera un reporte JSON. Filtros: equipo, tipo, estado, fechas, responsable y búsqueda. |
+| `GET` | `/api/maintenance/reports/export/` | Descarga CSV (por defecto) o JSON con `formato=csv|json`. |
 | `POST` | `/api/evidence/` | Evidencias reutilizan el módulo compartido; usar `record_type: "maintenance"` y `record_id` del mantenimiento. Se conservan límites existentes (JPG/JPEG/PNG/PDF, 5 MB, máximo 5 archivos). |
+
+El [manual del jefe de taller](../docs/manual-jefe-taller-reportes-mantenimiento.md)
+describe los pasos, filtros, ejemplos, recomendaciones y preguntas frecuentes
+para consultar y exportar reportes.
 
 ```bash
 curl -X POST "$BASE/api/maintenance/" -H "$AUTH" \

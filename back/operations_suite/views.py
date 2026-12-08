@@ -55,6 +55,7 @@ from .serializers import (
     WorkshopNewsListSerializer,
 )
 from .signals import attend_equipment_critical_alerts
+from .indicators import count_inspections_between, equipment_counts_by_status
 
 
 class DashboardPermission(BasePermission):
@@ -91,9 +92,9 @@ class DashboardView(APIView):
         indicators = {}
 
         if self._can_read(user, Module.INSPECTIONS):
-            indicators["inspections_today"] = Inspection.objects.filter(
-                performed_at__date=today
-            ).count()
+            indicators["inspections_today"] = count_inspections_between(
+                today, today + timedelta(days=1)
+            )
 
         if self._can_read(user, Module.INCIDENTS):
             indicators["open_news"] = News.objects.filter(status__in=(
@@ -121,20 +122,7 @@ class DashboardView(APIView):
             indicators["incidents_by_severity"] = severities
 
         if self._can_read(user, Module.REPORTS):
-            equipment_totals = dict(
-                Equipment.objects.values("status")
-                .annotate(total=Count("pk"))
-                .values_list("status", "total")
-            )
-            equipment_statuses = [
-                {"status": value, "label": label, "total": equipment_totals.pop(value, 0)}
-                for value, label in Equipment.Status.choices
-            ]
-            equipment_statuses.extend(
-                {"status": value, "label": value, "total": total}
-                for value, total in sorted(equipment_totals.items())
-            )
-            indicators["equipment_by_status"] = equipment_statuses
+            indicators["equipment_by_status"] = equipment_counts_by_status()
 
         if self._can_read(user, Module.MAINTENANCE):
             indicators["maintenance_scheduled"] = Maintenance.objects.filter(

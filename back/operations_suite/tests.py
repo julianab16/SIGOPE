@@ -1,5 +1,5 @@
 import tempfile
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -673,6 +673,76 @@ class OperationsSuiteApiTests(APITestCase):
         self.client.force_authenticate(None)
         self.assertEqual(
             self.client.get("/api/suite/dashboard/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+
+    def test_hu08_admin_platform_summary_uses_active_roles_equipment_and_month_bounds(self):
+        checklist = InspectionChecklist.objects.create(
+            identifier="SUMMARY-CHECK", name="Lista resumen"
+        )
+        current_month_inspection = Inspection.objects.create(
+            equipment=self.equipment,
+            checklist=checklist,
+            checklist_version=1,
+            performed_by=self.operario,
+        )
+        previous_month_day = timezone.localdate().replace(day=1) - timedelta(days=1)
+        outside_inspection = Inspection.objects.create(
+            equipment=self.equipment,
+            checklist=checklist,
+            checklist_version=1,
+            performed_by=self.operario,
+        )
+        Inspection.objects.filter(pk=outside_inspection.pk).update(
+            performed_at=timezone.make_aware(
+                datetime.combine(previous_month_day, time(23, 59, 59))
+            )
+        )
+        Equipment.objects.create(
+            identifier="EXC-SUMMARY",
+            equipment_type=self.eq_type,
+            model="CAT 320",
+            status=Equipment.Status.NOT_USABLE,
+        )
+        User.objects.create_user(
+            username="inactive-operator",
+            password="Inactive-password-123",
+            document="90000006",
+            full_name="Operario Inactivo",
+            role=User.Role.OPERARIO,
+            is_active=False,
+        )
+
+        self.client.force_authenticate(self.admin)
+        response = self.client.get("/api/accounts/platform-summary/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn("generated_at", response.data)
+        role_counts = {
+            row["role"]: row["total"] for row in response.data["active_users_by_role"]
+        }
+        self.assertEqual(role_counts[User.Role.ADMINISTRADOR], 1)
+        self.assertEqual(role_counts[User.Role.SST], 1)
+        self.assertEqual(role_counts[User.Role.OPERARIO], 1)
+        equipment_counts = {
+            row["status"]: row["total"] for row in response.data["equipment_by_status"]
+        }
+        self.assertEqual(equipment_counts[Equipment.Status.USABLE], 1)
+        self.assertEqual(equipment_counts[Equipment.Status.NOT_USABLE], 1)
+        self.assertEqual(response.data["inspections_this_month"], 1)
+
+        self.client.force_authenticate(self.sst)
+        self.assertEqual(
+            self.client.get("/api/accounts/platform-summary/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(self.operario)
+        self.assertEqual(
+            self.client.get("/api/accounts/platform-summary/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(None)
+        self.assertEqual(
+            self.client.get("/api/accounts/platform-summary/").status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
 

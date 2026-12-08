@@ -1,7 +1,7 @@
 from django.contrib.contenttypes.models import ContentType
 from rest_framework import serializers
 from common.evidence import evidence_file_error
-from inspections.models import Inspection
+from inspections.models import Inspection, InspectionResponse
 from maintenance.models import Maintenance
 from .models import Evidence, Incident, News
 
@@ -40,12 +40,11 @@ class NewsSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"source_inspection": "La inspección debe pertenecer al mismo equipo."}
                 )
-            if inspection.global_result != Inspection.GlobalResult.CRITICAL_FAILURE or not inspection.responses.filter(
-                item__is_critical=True,
-                result="does_not_comply",
+            if not inspection.responses.filter(
+                result=InspectionResponse.Result.DOES_NOT_COMPLY
             ).exists():
                 raise serializers.ValidationError(
-                    {"source_inspection": "La inspección debe tener un ítem crítico fallido."}
+                    {"source_inspection": "La inspección debe tener al menos un ítem marcado como no conforme."}
                 )
         return attrs
 

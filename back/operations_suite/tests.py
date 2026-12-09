@@ -1,5 +1,6 @@
 import tempfile
 from datetime import date, datetime, time, timedelta
+from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -16,11 +17,11 @@ from catalog.models import (
     InspectionChecklist,
     ItemCategory,
 )
-from maintenance.models import Maintenance
+from maintenance.models import Maintenance, MaintenanceStatusHistory
 from operational_reports.models import Incident, News
 from inspections.models import Inspection
 
-from .models import AssociatedDocument, CriticalAlert, Notification, SeverityCatalog, SSTTracking, SystemParameter
+from .models import AssociatedDocument, CriticalAlert, NewsTypeCatalog, Notification, SeverityCatalog, SSTTracking, SystemParameter
 
 
 class OperationsSuiteApiTests(APITestCase):
@@ -857,3 +858,147 @@ class OperationsSuiteApiTests(APITestCase):
         self.assertEqual(alert.status, CriticalAlert.Status.ATTENDED)
         self.assertFalse(alert.is_highlighted)
         self.assertEqual(alert.attended_by, self.jefe)
+
+    # --- HU-35 a HU-37 ---
+    def test_hu35_sst_statistics_match_filtered_records_and_group_by_category(self):
+        checklist = InspectionChecklist.objects.create(
+            identifier="STAT-CHECK", name="Lista estadística"
+        )
+        inspection = Inspection.objects.create(
+            equipment=self.equipment, checklist=checklist, checklist_version=1,
+            performed_by=self.operario, status=Inspection.Status.COMPLETED,
+        )
+        outside_inspection = Inspection.objects.create(
+            equipment=self.equipment, checklist=checklist, checklist_version=1,
+            performed_by=self.operario, status=Inspection.Status.COMPLETED,
+        )
+        previous_day = timezone.localdate() - timedelta(days=1)
+        Inspection.objects.filter(pk=outside_inspection.pk).update(
+            performed_at=timezone.make_aware(datetime.combine(previous_day, time(12)))
+        )
+        news = News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type=News.Type.DAMAGE, description="Daño actual",
+        )
+        outside_news = News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE, description="Falla anterior",
+        )
+        News.objects.filter(pk=outside_news.pk).update(
+            reported_at=timezone.make_aware(datetime.combine(previous_day, time(12)))
+        )
+        incident = Incident.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            occurred_at=timezone.now(), description="Incidente grave",
+            severity=Incident.Severity.HIGH,
+        )
+
+        self.client.force_authenticate(self.sst)
+        response = self.client.get(
+            "/api/suite/statistics/sst/",
+            {
+                "fecha_desde": timezone.localdate().isoformat(),
+                "fecha_hasta": timezone.localdate().isoformat(),
+                "equipo": self.equipment.identifier,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["inspections"]["total"], 1)
+        self.assertEqual(response.data["inspections"]["by_type"], [{"type": checklist.name, "total": 1}])
+        self.assertEqual(response.data["news"]["total"], 1)
+        self.assertEqual(response.data["news"]["by_type"], [{"type": News.Type.DAMAGE, "total": 1}])
+        self.assertEqual(response.data["incidents"]["total"], 1)
+        self.assertEqual(
+            response.data["incidents"]["by_severity"],
+            [{"severity": Incident.Severity.HIGH, "label": "Grave", "total": 1}],
+        )
+        no_matches = self.client.get("/api/suite/statistics/sst/?severidad=leve")
+        self.assertEqual(no_matches.status_code, status.HTTP_200_OK)
+        self.assertEqual(no_matches.data["incidents"]["total"], 0)
+        self.assertEqual(response.data["inspections"]["by_equipment"][0]["equipment__identifier"], self.equipment.identifier)
+        self.assertEqual(inspection.equipment_id, news.equipment_id)
+        self.assertEqual(incident.equipment_id, self.equipment.identifier)
+
+        NewsTypeCatalog.objects.create(code="derrame_quimico", name="Derrame químico")
+        News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type="derrame_quimico", description="Derrame en el área de trabajo",
+        )
+        custom_type = self.client.get("/api/suite/statistics/sst/?tipo=derrame_quimico")
+        self.assertEqual(custom_type.status_code, status.HTTP_200_OK)
+        self.assertEqual(custom_type.data["news"]["total"], 1)
+
+    def test_hu36_maintenance_statistics_use_status_history_for_average_duration(self):
+        today = timezone.localdate()
+        finished_at = timezone.now()
+        maintenance = Maintenance.objects.create(
+            equipment=self.equipment,
+            maintenance_type=Maintenance.MaintenanceType.CORRECTIVE,
+            scheduled_date=today,
+            priority=Maintenance.Priority.HIGH,
+            created_by=self.admin,
+            status=Maintenance.Status.FINISHED,
+            finished_at=finished_at,
+        )
+        MaintenanceStatusHistory.objects.create(
+            maintenance=maintenance,
+            previous_status=Maintenance.Status.SCHEDULED,
+            new_status=Maintenance.Status.IN_PROGRESS,
+            changed_by=self.jefe,
+        )
+        MaintenanceStatusHistory.objects.filter(maintenance=maintenance).update(
+            changed_at=finished_at - timedelta(hours=3)
+        )
+        News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Falla asociada al equipo",
+        )
+
+        self.client.force_authenticate(self.jefe)
+        response = self.client.get(
+            "/api/suite/statistics/maintenance/",
+            {
+                "fecha_desde": today.isoformat(), "fecha_hasta": today.isoformat(),
+                "equipo": self.equipment.identifier,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["by_type"], [{"type": Maintenance.MaintenanceType.CORRECTIVE, "total": 1}])
+        self.assertEqual(response.data["by_status"], [{"status": Maintenance.Status.FINISHED, "total": 1}])
+        self.assertEqual(response.data["most_maintenances"][0]["total"], 1)
+        self.assertEqual(response.data["most_failures"][0]["total"], 1)
+        self.assertAlmostEqual(response.data["average_duration"]["hours"], 3)
+
+        self.client.force_authenticate(self.operario)
+        denied = self.client.get("/api/suite/statistics/maintenance/")
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hu37_sst_report_exports_pdf_and_excel_with_generation_metadata(self):
+        News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.DAMAGE,
+            description="Reporte exportable",
+        )
+        self.client.force_authenticate(self.sst)
+        xlsx = self.client.get("/api/suite/sst/reports/export/?formato=xlsx")
+        pdf = self.client.get("/api/suite/sst/reports/export/?formato=pdf")
+        self.assertEqual(xlsx.status_code, status.HTTP_200_OK)
+        self.assertIn("spreadsheetml.sheet", xlsx["Content-Type"])
+        self.assertTrue(xlsx["Content-Disposition"].endswith(".xlsx\""))
+        from openpyxl import load_workbook
+        workbook = load_workbook(BytesIO(xlsx.content), read_only=True)
+        sheet = workbook["Reporte SST"]
+        self.assertEqual(sheet["A2"].value, "Usuario")
+        self.assertEqual(sheet["B2"].value, f"{self.sst.full_name} ({self.sst.username})")
+        self.assertEqual(sheet["A4"].value, "Cantidad de registros")
+        self.assertEqual(sheet["B4"].value, 1)
+        self.assertEqual(sheet["A7"].value, "news")
+        self.assertEqual(pdf.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        invalid_format = self.client.get("/api/suite/sst/reports/export/?formato=csv")
+        self.assertEqual(invalid_format.status_code, status.HTTP_400_BAD_REQUEST)

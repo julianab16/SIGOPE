@@ -1,7 +1,7 @@
 // Resumen del taller: lo que requiere atención hoy (novedades por evaluar,
 // mantenimientos abiertos y equipos que no están disponibles).
 import { useEffect, useState } from "react";
-import { ChipCritico, ChipEquipo, ChipMantenimiento, ChipPrioridad, Encabezado, TIPO_NOVEDAD, Vacio, fechaCorta, fechaHora, hoy, irA } from "../../components/taller/comunes";
+import { ChipCritico, ChipEquipo, ChipMantenimiento, ChipPrioridad, Encabezado, nombreTipoNovedad, Vacio, fechaCorta, fechaHora, hoy, irA } from "../../components/taller/comunes";
 import { Cargando, Icon, btnPrimary, card, textoError } from "../../components/ui";
 import { taller } from "../../services/taller";
 import type { Equipo, Mantenimiento, NovedadTaller } from "../../types";
@@ -25,7 +25,7 @@ export default function InicioTaller({ puedeGestionar }: PropsVistaTaller) {
   const noDisponibles = datos.equipos.filter((e) => e.estado !== "Disponible");
 
   return <div>
-    <Encabezado titulo="Resumen del taller" descripcion="Lo que requiere atención: fallas reportadas, trabajos abiertos y equipos detenidos.">
+    <Encabezado titulo="Resumen del taller" descripcion="Lo que requiere atención: fallas reportadas, trabajos abiertos y equipos no disponibles.">
       {puedeGestionar && <button className={btnPrimary} onClick={() => irA("mantenimientos", { nuevo: 1 })}><Icon name="plus" size={18} />Programar mantenimiento</button>}
     </Encabezado>
 
@@ -33,12 +33,12 @@ export default function InicioTaller({ puedeGestionar }: PropsVistaTaller) {
       <Indicador etiqueta="Novedades por evaluar" valor={porEvaluar.length} detalle={`${porEvaluar.filter((n) => n.itemCritico).length} por ítem crítico`} onClick={() => irA("novedades", { estado: "Reportada" })} />
       <Indicador etiqueta="Programados" valor={abiertos.filter((m) => m.estado === "Programado").length} detalle={vencidos.length ? `${vencidos.length} con fecha vencida` : "Al día"} onClick={() => irA("mantenimientos", { pestana: "Programados" })} />
       <Indicador etiqueta="En ejecución" valor={abiertos.filter((m) => m.estado === "En ejecución").length} detalle="Trabajos en curso" onClick={() => irA("mantenimientos", { pestana: "En ejecución" })} />
-      <Indicador etiqueta="Equipos detenidos" valor={noDisponibles.length} detalle={`de ${datos.equipos.length} equipos`} onClick={() => irA("historial")} />
+      <Indicador etiqueta="Equipos no disponibles" valor={noDisponibles.length} detalle={`de ${datos.equipos.length} equipos`} onClick={() => irA("historial")} />
     </div>
 
     <div className="mt-6 grid gap-6 xl:grid-cols-2">
       <section className={`${card} overflow-hidden`}>
-        <Titulo texto="Próximos mantenimientos" onVerTodo={() => irA("mantenimientos")} />
+        <Titulo texto="Próximos mantenimientos" onVerTodo={() => irA("mantenimientos", { pestana: "Todos" })} />
         {abiertos.length ? <ul className="divide-y divide-slate-100">{abiertos.slice(0, 6).map((m) => <li key={m.id}>
           <button onClick={() => irA("mantenimientos", { id: m.id })} className="flex w-full items-center gap-3 px-5 py-3 text-left hover:bg-slate-50">
             <ChipPrioridad prioridad={m.prioridad} anchoFijo />
@@ -53,7 +53,7 @@ export default function InicioTaller({ puedeGestionar }: PropsVistaTaller) {
         {porEvaluar.length ? <ul className="divide-y divide-slate-100">{porEvaluar.slice(0, 6).map((n) => <li key={n.id}>
           <button onClick={() => irA("novedades", { id: n.id })} className="flex w-full items-start gap-3 px-5 py-3 text-left hover:bg-slate-50">
             <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-xl bg-orange-50 text-red-700"><Icon name="warning" size={18} /></span>
-            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-black">{n.equipo}<span className="text-sm font-bold text-slate-400">{TIPO_NOVEDAD[n.tipo]}</span>{n.itemCritico && <ChipCritico />}</span><span className="block truncate text-sm text-slate-500">{n.descripcion}</span><span className="block text-xs text-slate-400">{n.reportadoPor} · {fechaHora(n.reportadoEn)}</span></span>
+            <span className="min-w-0 flex-1"><span className="flex flex-wrap items-center gap-2 font-black">{n.equipo}<span className="text-sm font-bold text-slate-400">{nombreTipoNovedad(n)}</span>{n.itemCritico && <ChipCritico />}</span><span className="block truncate text-sm text-slate-500">{n.descripcion}</span><span className="block text-xs text-slate-400">{n.reportadoPor} · {fechaHora(n.reportadoEn)}</span></span>
           </button>
         </li>)}</ul> : <div className="p-5"><Vacio icono="check" titulo="Todo evaluado" texto="No hay novedades pendientes de evaluación." /></div>}
       </section>

@@ -1,9 +1,14 @@
 from django.contrib import admin
 from django.conf import settings
-from django.conf.urls.static import static
-from django.urls import include, path
+from django.urls import include, path, re_path
+from django.views.static import serve
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from accounts.views import LoginView, SessionTokenRefreshView
+
+def serve_evidence(request, path):
+    """Entrega una evidencia subida; lee MEDIA_ROOT en cada petición."""
+    return serve(request, path, document_root=settings.MEDIA_ROOT)
+
 
 urlpatterns = [
     path("admin/", admin.site.urls),
@@ -19,5 +24,8 @@ urlpatterns = [
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
 ]
 
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+if settings.SERVE_EVIDENCE_FILES:
+    # Solo la carpeta de evidencias: los documentos asociados siguen protegidos.
+    urlpatterns += [
+        re_path(r"^media/(?P<path>evidence/.+)$", serve_evidence),
+    ]

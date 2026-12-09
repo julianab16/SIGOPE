@@ -93,6 +93,25 @@ function texto(valor: string, campo: string, mensaje: string) {
   return t;
 }
 const enRango = (fecha: string, desde?: string, hasta?: string) => (!desde || fecha.slice(0, 10) >= desde) && (!hasta || fecha.slice(0, 10) <= hasta);
+/** Mantenimiento programado o en ejecución que ya atiende la novedad, si existe. */
+const abiertoDeNovedad = (novedadId: number) => db.mantenimientos.find((m) => m.novedadId === novedadId && !cerrado(m)) ?? null;
+/** Fecha de hoy (YYYY-MM-DD) en la hora local, como hace el backend con la hora de Colombia. */
+function hoyLocal() {
+  const d = new Date();
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 10);
+}
+function nuevoMantenimiento(d: DatosMantenimiento, tipoEquipo: string): Mantenimiento {
+  const fecha = ahora();
+  const m: Mantenimiento = {
+    id: ++siguiente, equipo: d.equipo, tipoEquipo, tipo: d.tipo, fechaProgramada: d.fechaProgramada, prioridad: d.prioridad, estado: "Programado",
+    descripcion: d.descripcion.trim(), novedadId: d.novedadId, responsables: [], creadoPor: usuarioActual, creadoEn: fecha,
+    actividades: [], materiales: [], detalles: "", evidencias: [], historialEstados: [{ de: null, a: "Programado", fecha, usuario: usuarioActual, motivo: "" }],
+    reprogramaciones: [], asignaciones: [], motivoCancelacion: "", observacionesFinales: "", finalizadoEn: null, finalizadoPor: null, equipoFueraDeServicio: false,
+  };
+  db.mantenimientos.push(m);
+  return m;
+}
 function validarRango(desde?: string, hasta?: string) {
   if (desde && hasta && desde > hasta) throw error("desde", "La fecha inicial no puede ser posterior a la final.");
 }
@@ -113,13 +132,22 @@ export const tallerLocal: TallerApi = {
     async evaluar(id, { tipoMantenimiento, descripcion }) {
       const n = novedad(id);
       if (n.estado !== "Reportada") throw error("detail", "Solo se pueden evaluar novedades reportadas.");
-      n.evaluacion = { descartada: false, tipoMantenimiento, descripcion: texto(descripcion, "descripcion", "Describe la evaluación."), evaluadoPor: usuarioActual, evaluadoEn: ahora() };
+      const evaluacion = texto(descripcion, "descripcion", "Describe la evaluación.");
+      // Igual que el backend: evaluar programa el mantenimiento (hoy, prioridad Alta),
+      // o reutiliza el que la novedad ya tenga abierto.
+      const tipoEquipo = db.equipos.find((e) => e.codigo === n.equipo)?.tipo ?? n.tipoEquipo;
+      const m = abiertoDeNovedad(n.id)
+        ?? nuevoMantenimiento({ equipo: n.equipo, tipo: tipoMantenimiento, fechaProgramada: hoyLocal(), prioridad: "Alta", descripcion: evaluacion, novedadId: n.id }, tipoEquipo);
+      n.evaluacion = { descartada: false, tipoMantenimiento, descripcion: evaluacion, evaluadoPor: usuarioActual, evaluadoEn: ahora() };
       n.estado = "Evaluada";
+      n.mantenimientoId = m.id;
       return esperar(n);
     },
     async descartar(id, justificacion) {
       const n = novedad(id);
       if (n.estado !== "Reportada") throw error("detail", "Solo se pueden descartar novedades reportadas.");
+      const abiertoActual = abiertoDeNovedad(n.id);
+      if (abiertoActual) throw error("decision", `La novedad tiene el mantenimiento #${abiertoActual.id} abierto. Cancélalo antes de descartarla.`);
       n.evaluacion = { descartada: true, tipoMantenimiento: null, descripcion: texto(justificacion, "justificacion", "La justificación es obligatoria para descartar."), evaluadoPor: usuarioActual, evaluadoEn: ahora() };
       n.estado = "Descartada";
       return esperar(n);
@@ -142,18 +170,17 @@ export const tallerLocal: TallerApi = {
       if (d.novedadId !== null) {
         origen = novedad(d.novedadId);
         if (origen.equipo !== d.equipo) throw error("novedadId", "La novedad debe corresponder al mismo equipo.");
-        if (origen.estado === "Descartada" || origen.estado === "Atendida") throw error("novedadId", "La novedad ya está cerrada.");
-        if (origen.mantenimientoId !== null && !cerrado(mantenimiento(origen.mantenimientoId))) throw error("novedadId", "La novedad ya tiene un mantenimiento abierto.");
+        if (origen.evaluacion?.descartada) throw error("novedadId", "La novedad fue descartada y no admite mantenimientos.");
+        const existente = abiertoDeNovedad(origen.id);
+        if (existente) throw error("novedadId", `La novedad ya tiene el mantenimiento #${existente.id} abierto.`);
       }
-      const fecha = ahora();
-      const m: Mantenimiento = {
-        id: ++siguiente, equipo: d.equipo, tipoEquipo: equipo.tipo, tipo: d.tipo, fechaProgramada: d.fechaProgramada, prioridad: d.prioridad, estado: "Programado",
-        descripcion: d.descripcion.trim(), novedadId: d.novedadId, responsables: [], creadoPor: usuarioActual, creadoEn: fecha,
-        actividades: [], materiales: [], detalles: "", evidencias: [], historialEstados: [{ de: null, a: "Programado", fecha, usuario: usuarioActual, motivo: "" }],
-        reprogramaciones: [], asignaciones: [], motivoCancelacion: "", observacionesFinales: "", finalizadoEn: null, finalizadoPor: null, equipoFueraDeServicio: false,
-      };
-      db.mantenimientos.push(m);
-      if (origen) origen.mantenimientoId = m.id;
+      const m = nuevoMantenimiento(d, equipo.tipo);
+      if (origen) {
+        origen.mantenimientoId = m.id;
+        // Programar desde la novedad equivale a evaluarla (queda "Evaluada").
+        origen.evaluacion ??= { descartada: false, tipoMantenimiento: d.tipo, descripcion: m.descripcion || `Mantenimiento #${m.id} programado.`, evaluadoPor: usuarioActual, evaluadoEn: ahora() };
+        if (origen.estado === "Reportada") origen.estado = "Evaluada";
+      }
       return esperar(m);
     },
     async reprogramar(id, fecha, motivo) {
@@ -187,7 +214,7 @@ export const tallerLocal: TallerApi = {
       if (estado === "En ejecución") estadoEquipo(m.equipo, "En mantenimiento");
       if (estado === "Cancelado") {
         m.motivoCancelacion = razon;
-        // Supuesto pendiente de confirmar con el backend: si se cancela en ejecución, el equipo vuelve a estar disponible.
+        // Igual que el backend: si se cancela en ejecución, el equipo vuelve a estar disponible.
         if (anterior === "En ejecución") estadoEquipo(m.equipo, "Disponible");
       }
       return esperar(m);
@@ -368,14 +395,14 @@ function valorApi<T extends string>(mapa: Record<string, T>, valor: string, camp
 
 function aNovedad(n: NovedadApi): NovedadTaller {
   const evaluacion = n.evaluation;
+  // El orden importa: una novedad evaluada pasa a "resolved" cuando su mantenimiento
+  // finaliza (HU-23 CA4) y desde ese momento debe verse como Atendida.
   const estado: NovedadTaller["estado"] = evaluacion?.decision === "descartar"
     ? "Descartada"
-    : evaluacion
-      ? "Evaluada"
-      : n.status === "in_review"
+    : n.status === "resolved" || n.status === "closed"
+      ? "Atendida"
+      : evaluacion || n.status === "in_review"
         ? "Evaluada"
-      : n.status === "resolved" || n.status === "closed"
-        ? "Atendida"
         : "Reportada";
   return {
     id: n.id,
@@ -477,13 +504,18 @@ function aMantenimiento(m: MantenimientoApi): Mantenimiento {
       subidoPor: e.uploaded_by_name,
       subidoEn: e.uploaded_at,
     })),
-    historialEstados: m.status_history.map((h) => ({
-      de: h.previous_status ? valorApi(ESTADO_MANTENIMIENTO_FRONT, h.previous_status, "estado anterior") : null,
-      a: valorApi(ESTADO_MANTENIMIENTO_FRONT, h.new_status, "estado nuevo"),
-      fecha: h.changed_at,
-      usuario: h.changed_by_name,
-      motivo: h.reason,
-    })),
+    historialEstados: [
+      // El backend solo registra los cambios de estado; la creación se arma con
+      // quién y cuándo se programó, para que la línea de tiempo empiece ahí.
+      { de: null, a: "Programado", fecha: m.created_at, usuario: m.created_by_name, motivo: "" },
+      ...m.status_history.map((h) => ({
+        de: h.previous_status ? valorApi(ESTADO_MANTENIMIENTO_FRONT, h.previous_status, "estado anterior") : null,
+        a: valorApi(ESTADO_MANTENIMIENTO_FRONT, h.new_status, "estado nuevo"),
+        fecha: h.changed_at,
+        usuario: h.changed_by_name,
+        motivo: h.reason,
+      })),
+    ],
     reprogramaciones: m.reschedules.map((r) => ({
       fechaAnterior: r.previous_date,
       fechaNueva: r.new_date,
@@ -523,8 +555,9 @@ const tallerHttp: TallerApi = {
       if (f.desde) params.set("fecha_desde", f.desde);
       if (f.hasta) params.set("fecha_hasta", f.hasta);
       const query = params.toString();
-      const novedades = await solicitarApi<NovedadApi[]>("GET", `/suite/workshop/news/${query ? `?${query}` : ""}`);
-      return novedades.map(aNovedad);
+      const novedades = (await solicitarApi<NovedadApi[]>("GET", `/suite/workshop/news/${query ? `?${query}` : ""}`)).map(aNovedad);
+      // El backend filtra "evaluada" por la decisión, sin excluir las que ya se atendieron.
+      return f.estado ? novedades.filter((n) => n.estado === f.estado) : novedades;
     },
     async obtener(id) {
       return aNovedad(await solicitarApi<NovedadApi>("GET", `/suite/workshop/news/${id}/`));
@@ -569,24 +602,21 @@ const tallerHttp: TallerApi = {
       return aMantenimiento(creado);
     },
     async reprogramar(id, fecha, motivo) {
-      const actualizado = await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/reschedule/`, {
+      return aMantenimiento(await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/reschedule/`, {
         scheduled_date: fecha,
         reason: motivo,
-      }, CAMPOS_MANTENIMIENTO);
-      return aMantenimiento(actualizado);
+      }, CAMPOS_MANTENIMIENTO));
     },
     async asignar(id, responsableIds) {
-      const actualizado = await solicitarApi<MantenimientoApi>("PUT", `/maintenance/${id}/assign/`, {
+      return aMantenimiento(await solicitarApi<MantenimientoApi>("PUT", `/maintenance/${id}/assign/`, {
         responsible_ids: responsableIds,
-      }, CAMPOS_MANTENIMIENTO);
-      return aMantenimiento(actualizado);
+      }, CAMPOS_MANTENIMIENTO));
     },
     async cambiarEstado(id, estado, motivo = "") {
-      await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/status/`, {
+      return aMantenimiento(await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/status/`, {
         status: ESTADO_MANTENIMIENTO_API[estado],
         reason: motivo,
-      }, CAMPOS_MANTENIMIENTO);
-      return obtenerMantenimiento(id);
+      }, CAMPOS_MANTENIMIENTO));
     },
     async guardarDetalles(id, detalles) {
       const actualizado = await solicitarApi<MantenimientoApi>("PATCH", `/maintenance/${id}/`, { details: detalles }, CAMPOS_MANTENIMIENTO);
@@ -647,11 +677,10 @@ const tallerHttp: TallerApi = {
       return guardada;
     },
     async finalizar(id, datos) {
-      await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/finish/`, {
+      return aMantenimiento(await solicitarApi<MantenimientoApi>("POST", `/maintenance/${id}/finish/`, {
         final_observations: datos.observaciones,
         out_of_service: datos.fueraDeServicio,
-      }, CAMPOS_MANTENIMIENTO);
-      return obtenerMantenimiento(id);
+      }, CAMPOS_MANTENIMIENTO));
     },
     async historialEquipo(codigo, filtros = {}) {
       const params = new URLSearchParams();

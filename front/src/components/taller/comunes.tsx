@@ -11,6 +11,9 @@ export const TIPO_NOVEDAD: Record<TipoNovedad, string> = {
   environmental: "Observación ambiental",
 };
 
+/** Nombre visible del tipo de novedad: el del catálogo del backend o, si no viene, el conocido. */
+export const nombreTipoNovedad = (n: { tipo: TipoNovedad; tipoNombre?: string }) => n.tipoNombre ?? TIPO_NOVEDAD[n.tipo] ?? n.tipo;
+
 const TONO_MANTENIMIENTO: Record<EstadoMantenimiento, Tone> = { Programado: "neutral", "En ejecución": "warn", Finalizado: "ok", Cancelado: "danger" };
 const TONO_NOVEDAD: Record<EstadoNovedad, Tone> = { Reportada: "warn", Evaluada: "neutral", Descartada: "danger", Atendida: "ok" };
 const TONO_EQUIPO: Record<EstadoEquipo, Tone> = { Disponible: "ok", "En mantenimiento": "warn", "Fuera de servicio": "danger" };

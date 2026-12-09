@@ -8,11 +8,12 @@ import { taller } from "../../services/taller";
 import { PRIORIDADES, TIPOS_MANTENIMIENTO, type Equipo, type EstadoMantenimiento, type Mantenimiento, type NovedadTaller, type Prioridad, type TipoMantenimiento } from "../../types";
 import type { PropsVistaTaller } from "./PanelTaller";
 
+// Una pestaña por estado (más "Todos"): un mantenimiento aparece solo en la de su estado.
 const PESTANAS: Record<string, EstadoMantenimiento[]> = {
-  Abiertos: ["Programado", "En ejecución"],
   Programados: ["Programado"],
   "En ejecución": ["En ejecución"],
-  Cerrados: ["Finalizado", "Cancelado"],
+  Finalizados: ["Finalizado"],
+  Cancelados: ["Cancelado"],
   Todos: ["Programado", "En ejecución", "Finalizado", "Cancelado"],
 };
 
@@ -21,7 +22,7 @@ export default function MantenimientosTaller({ puedeGestionar }: PropsVistaTalle
   const [lista, setLista] = useState<Mantenimiento[] | null>(null);
   const [equipos, setEquipos] = useState<Equipo[]>([]);
   const [novedades, setNovedades] = useState<NovedadTaller[]>([]);
-  const [pestana, setPestana] = useState(() => (params.get("pestana") && PESTANAS[params.get("pestana")!] ? params.get("pestana")! : "Abiertos"));
+  const [pestana, setPestana] = useState(() => (params.get("pestana") && PESTANAS[params.get("pestana")!] ? params.get("pestana")! : "Programados"));
   const [prioridad, setPrioridad] = useState<Prioridad | "">("");
   const [tipo, setTipo] = useState<TipoMantenimiento | "">("");
   const [buscar, setBuscar] = useState("");

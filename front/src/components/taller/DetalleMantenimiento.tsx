@@ -7,7 +7,7 @@ import { taller } from "../../services/taller";
 import type { ActividadMantenimiento, Mantenimiento, MaterialMantenimiento, NovedadTaller, Responsable } from "../../types";
 import CargaEvidencias from "../CargaEvidencias";
 import { Cargando, Field, Icon, Toast, btnGhost, btnPrimary, card, input, textoError, type Aviso, type IconName } from "../ui";
-import { AvisoError, Bloque, ChipCritico, ChipMantenimiento, ChipNovedad, ChipPrioridad, Dato, Dialogo, GaleriaEvidencias, TIPO_NOVEDAD, Vacio, fechaCorta, fechaHora, hoy } from "./comunes";
+import { AvisoError, Bloque, ChipCritico, ChipMantenimiento, ChipNovedad, ChipPrioridad, Dato, Dialogo, GaleriaEvidencias, Vacio, nombreTipoNovedad, fechaCorta, fechaHora, hoy } from "./comunes";
 
 type Accion = "reprogramar" | "iniciar" | "cancelar" | "finalizar" | "asignar" | null;
 
@@ -89,7 +89,7 @@ export default function DetalleMantenimiento({ id, editable, onVolver, onCambio,
           <p className="mt-4 text-sm text-slate-600">{m.descripcion || <span className="text-slate-400">Sin descripción.</span>}</p>
           {novedad && <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-black">Novedad de origen #{novedad.id}</span><ChipNovedad estado={novedad.estado} />{novedad.itemCritico && <ChipCritico />}</div>
-            <p className="mt-1 text-sm text-slate-600">{novedad.tipoNombre ?? TIPO_NOVEDAD[novedad.tipo]} · {novedad.descripcion}</p>
+            <p className="mt-1 text-sm text-slate-600">{nombreTipoNovedad(novedad)} · {novedad.descripcion}</p>
             <p className="mt-1 text-xs text-slate-400">Reportada por {novedad.reportadoPor} el {fechaHora(novedad.reportadoEn)}</p>
           </div>}
         </Bloque>

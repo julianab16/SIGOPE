@@ -103,7 +103,9 @@ export default function CargaEvidencias({
   const cargaAutomatica = useRef<number | null>(null);
   // La cámara se ofrece en dispositivos táctiles (celulares y tablets); en un computador el
   // navegador abriría el explorador de archivos igual que "Seleccionar archivos".
-  const conCamara = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+  const conCamara = typeof window !== "undefined" && (
+    window.matchMedia?.("(pointer: coarse)").matches === true || window.navigator.maxTouchPoints > 0
+  );
   const permiteFotos = formatos.some((f) => ["jpg", "jpeg", "png"].includes(f.toLowerCase()));
 
   useEffect(() => {

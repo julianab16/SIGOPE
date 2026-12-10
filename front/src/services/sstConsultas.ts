@@ -158,6 +158,12 @@ type EvidenciaApi = {
   uploaded_by: number;
   uploaded_at: string;
 };
+type ConteoEstadisticaApi = { total: number; period?: string; type?: string; status?: string; result?: string; label?: string; equipment__identifier?: string };
+type EstadisticasSSTApi = {
+  inspections: { total: number; by_period: ConteoEstadisticaApi[]; by_equipment: ConteoEstadisticaApi[]; by_result: ConteoEstadisticaApi[] };
+  news: { total: number; by_period: ConteoEstadisticaApi[]; by_equipment: ConteoEstadisticaApi[]; by_type: ConteoEstadisticaApi[]; by_status: ConteoEstadisticaApi[] };
+  incidents: { total: number; by_period: ConteoEstadisticaApi[]; by_equipment: ConteoEstadisticaApi[]; by_severity: ConteoEstadisticaApi[]; by_status: ConteoEstadisticaApi[] };
+};
 
 function urlEvidencia(ruta: string): string {
   if (!ruta || /^(data|blob):/i.test(ruta)) return ruta;
@@ -191,6 +197,19 @@ const estadoIncidente: Record<string, IncidenteSST["estado"]> = {
   closed: "Cerrado",
 };
 const severidadSST: Record<string, SeveridadSST> = { leve: "Leve", media: "Media", grave: "Grave" };
+const ESTADO_NOVEDAD_API: Record<string, string> = {
+  Reportada: "reported",
+  "En revisión": "in_review",
+  Atendida: "resolved",
+  Cerrada: "closed",
+};
+const ESTADO_INCIDENTE_API: Record<string, string> = {
+  Reportado: "reported",
+  "En revisión": "in_review",
+  "En atención": "in_progress",
+  Resuelto: "resolved",
+  Cerrado: "closed",
+};
 const tipoNovedad: Record<string, string> = {
   mechanical_failure: "Falla mecánica",
   unsafe_condition: "Condición insegura",
@@ -320,11 +339,82 @@ function estadisticasDe(f: FiltrosRegistrosSST, origen: DatosRegistrosSST): Esta
   };
 }
 
+function estadisticasDesdeApi(data: EstadisticasSSTApi): EstadisticasSST {
+  const conteos = (rows: ConteoEstadisticaApi[], clave: "period" | "equipment__identifier" | "type" | "status" | "result" | "label") =>
+    rows.map((row) => ({ etiqueta: row[clave] ?? "", total: row.total }));
+  const porResultado = new Map(data.inspections.by_result.map((row) => [row.result ?? "", row.total]));
+  const estadosNovedad = new Map(data.news.by_status.map((row) => [row.status ?? "", row.total]));
+  const estadosIncidente = new Map(data.incidents.by_status.map((row) => [row.status ?? "", row.total]));
+  const incidenciasCriticas = porResultado.get("critical_failure") ?? 0;
+  const periodo = (rows: ConteoEstadisticaApi[]) => conteos(rows, "period")
+    .map((row) => ({ ...row, etiqueta: nombrePeriodo(row.etiqueta) }));
+  const equipos = (rows: ConteoEstadisticaApi[]) => conteos(rows, "equipment__identifier");
+  return {
+    inspecciones: {
+      total: data.inspections.total,
+      criticas: incidenciasCriticas,
+      porPeriodo: periodo(data.inspections.by_period),
+      porEquipo: equipos(data.inspections.by_equipment),
+      porResultado: [
+        { etiqueta: "Con falla crítica", total: incidenciasCriticas },
+        { etiqueta: "Sin falla crítica", total: data.inspections.total - incidenciasCriticas },
+      ],
+    },
+    novedades: {
+      total: data.news.total,
+      porPeriodo: periodo(data.news.by_period),
+      porEquipo: equipos(data.news.by_equipment),
+      porTipo: data.news.by_type.map((row) => ({
+        etiqueta: tipoNovedad[row.type ?? ""] ?? row.type ?? "",
+        total: row.total,
+      })),
+      porEstado: ESTADOS_NOVEDAD_SST.map((estado) => ({
+        etiqueta: estado,
+        total: estadosNovedad.get(ESTADO_NOVEDAD_API[estado])
+          ?? (estado === "Reportada" ? estadosNovedad.get("repostado") : undefined)
+          ?? 0,
+      })),
+    },
+    incidentes: {
+      total: data.incidents.total,
+      porPeriodo: periodo(data.incidents.by_period),
+      porEquipo: equipos(data.incidents.by_equipment),
+      porSeveridad: conteos(data.incidents.by_severity, "label"),
+      porEstado: ESTADOS_INCIDENTE_SST.map((estado) => ({
+        etiqueta: estado,
+        total: estadosIncidente.get(ESTADO_INCIDENTE_API[estado])
+          ?? (estado === "Reportado" ? estadosIncidente.get("repostado") : undefined)
+          ?? 0,
+      })),
+    },
+  };
+}
+
 export const consultasSSTBackend: ConsultasSSTApi = {
   async inspecciones(f = {}) { validarRango(f); return filtrarInspecciones(f, (await cargarDatosSST()).inspecciones); },
   async novedades(f = {}) { validarRango(f); return filtrarNovedades(f, (await cargarDatosSST()).novedades); },
   async incidentes(f = {}) { validarRango(f); return filtrarIncidentes(f, (await cargarDatosSST()).incidentes); },
-  async estadisticas(f = {}) { validarRango(f); return estadisticasDe(f, await cargarDatosSST()); },
+  async estadisticas(f = {}) {
+    validarRango(f);
+    const tipo = f.tipoNovedad
+      ? Object.entries(tipoNovedad).find(([, label]) => label === f.tipoNovedad)?.[0] ?? f.tipoNovedad
+      : undefined;
+    const severity = f.severidad
+      ? Object.entries(severidadSST).find(([, label]) => label === f.severidad)?.[0] ?? f.severidad.toLocaleLowerCase("es-CO")
+      : undefined;
+    const params = new URLSearchParams();
+    if (f.desde) params.set("fecha_desde", f.desde);
+    if (f.hasta) params.set("fecha_hasta", f.hasta);
+    if (f.equipo) params.set("equipo", f.equipo);
+    if (tipo) params.set("tipo", tipo);
+    if (severity) params.set("severidad", severity);
+    const query = params.toString();
+    const data = await solicitarApi<EstadisticasSSTApi>(
+      "GET",
+      `/suite/statistics/sst/${query ? `?${query}` : ""}`,
+    );
+    return estadisticasDesdeApi(data);
+  },
   async reporte(tipo, f = {}) { validarRango(f); return filasReporte(tipo, f, await cargarDatosSST()); },
   async opciones() {
     const origen = await cargarDatosSST();

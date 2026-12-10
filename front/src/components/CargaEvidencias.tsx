@@ -100,8 +100,6 @@ export default function CargaEvidencias({
   const [maxBytes, setMaxBytes] = useState(DEFAULT_MAX_MB * 1024 * 1024);
   const [formatos, setFormatos] = useState(DEFAULT_FORMATS);
   const [configCargada, setConfigCargada] = useState(usaDatosDePrueba);
-  const [camaraAbierta, setCamaraAbierta] = useState(false);
-  const [capturando, setCapturando] = useState(false);
   const cargaAutomatica = useRef<number | null>(null);
   // La cámara se ofrece en dispositivos táctiles (celulares y tablets); en un computador el
   // navegador abriría el explorador de archivos igual que "Seleccionar archivos".
@@ -136,80 +134,6 @@ export default function CargaEvidencias({
     } catch (e) {
       setError(textoError(e));
       return false;
-    }
-  };
-
-  const seleccionar = async (seleccionados: FileList | null) => {
-    if (!seleccionados?.length) return;
-    await agregarArchivos(Array.from(seleccionados));
-  };
-
-  const abrirCamara = async () => {
-    setError("");
-    if (!formatos.some((formato) => ["jpg", "jpeg", "png", "webp"].includes(formato))) {
-      setError("La configuración actual no permite formatos de imagen.");
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError("La cámara requiere un navegador compatible y una conexión segura (HTTPS o localhost).");
-      return;
-    }
-    try {
-      streamRef.current = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { facingMode: { ideal: "environment" } },
-      });
-      setCamaraAbierta(true);
-    } catch (e) {
-      const nombre = e instanceof DOMException ? e.name : "";
-      if (nombre === "NotAllowedError" || nombre === "SecurityError") {
-        setError("No se pudo acceder a la cámara. Revisa los permisos del navegador y vuelve a intentarlo.");
-      } else if (nombre === "NotFoundError" || nombre === "OverconstrainedError") {
-        setError("No se encontró una cámara disponible en este dispositivo.");
-      } else if (nombre === "NotReadableError") {
-        setError("La cámara está siendo usada por otra aplicación.");
-      } else {
-        setError(`No se pudo abrir la cámara: ${textoError(e)}`);
-      }
-    }
-  };
-
-  const cerrarCamara = () => {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    setCamaraAbierta(false);
-  };
-
-  const tomarFoto = async () => {
-    const video = videoRef.current;
-    if (!video?.videoWidth || !video.videoHeight) {
-      setError("La cámara todavía no está lista. Inténtalo de nuevo en un momento.");
-      return;
-    }
-    setCapturando(true);
-    setError("");
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      const contexto = canvas.getContext("2d");
-      if (!contexto) throw new Error("No se pudo procesar la foto.");
-      contexto.drawImage(video, 0, 0);
-
-      const tipo = formatos.includes("jpg") || formatos.includes("jpeg")
-        ? "image/jpeg"
-        : formatos.includes("png")
-          ? "image/png"
-          : "image/webp";
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, tipo, 0.9));
-      if (!blob) throw new Error("No se pudo generar la foto.");
-      const extensionFoto = blob.type === "image/png" ? "png" : blob.type === "image/webp" ? "webp" : "jpg";
-      const foto = new File([blob], `evidencia-${Date.now()}.${extensionFoto}`, { type: blob.type });
-      if (await agregarArchivos([foto])) cerrarCamara();
-    } catch (e) {
-      setError(textoError(e));
-    } finally {
-      setCapturando(false);
     }
   };
 

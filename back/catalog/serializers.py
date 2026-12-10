@@ -1,8 +1,8 @@
 import uuid
-from datetime import date
 from unicodedata import normalize
 
 from django.db import transaction
+from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers
 
@@ -120,7 +120,7 @@ class EquipmentSerializer(serializers.ModelSerializer):
         return value
 
     def validate_year(self, value):
-        if value is not None and not 1950 <= value <= date.today().year + 1:
+        if value is not None and not 1950 <= value <= timezone.localdate().year + 1:
             raise serializers.ValidationError("Escribe un año válido.")
         return value
 

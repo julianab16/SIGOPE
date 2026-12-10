@@ -2,7 +2,7 @@ from datetime import timedelta
 import mimetypes
 
 from django.http import FileResponse
-from django.db.models import Count, Q
+from django.db.models import Count, Exists, OuterRef, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import mixins, status, viewsets
@@ -15,7 +15,7 @@ from rest_framework.views import APIView
 from accounts.models import AccessLevel, Module, User
 from accounts.permissions import HasModulePermission, HasSSTPermission, IsAdministrator
 from catalog.models import Equipment
-from inspections.models import Inspection
+from inspections.models import Inspection, InspectionResponse
 from maintenance.models import Maintenance
 from operational_reports.models import Incident, News
 
@@ -262,10 +262,18 @@ class WorkshopNewsViewSet(viewsets.ReadOnlyModelViewSet):
 
         solo_criticas = params.get("solo_criticas")
         if solo_criticas and solo_criticas.lower() in ("1", "true", "si"):
+            # Mismo criterio que `originated_from_critical_item` del serializer y que
+            # las alertas críticas: ítem crítico no conforme o resultado crítico.
+            failed_critical_item = InspectionResponse.objects.filter(
+                inspection_id=OuterRef("source_inspection_id"),
+                item__is_critical=True,
+                result=InspectionResponse.Result.DOES_NOT_COMPLY,
+            )
             qs = qs.filter(
                 Q(source_inspection__global_result=Inspection.GlobalResult.CRITICAL_FAILURE)
-                | Q(notes__icontains="ÍTEM CRÍTICO")
-                | Q(notes__icontains="ITEM CRITICO")
+                | Q(Exists(failed_critical_item))
+                | Q(notes__contains="[ÍTEM CRÍTICO]")
+                | Q(notes__contains="[ITEM CRITICO]")
             )
 
         return qs

@@ -1,4 +1,8 @@
-import { solicitarApi } from "./api";
+import { solicitarApi, usaDatosDePrueba } from "./api";
+
+// Sin backend (VITE_API_URL vacía) no hay notificaciones ni alertas que consultar:
+// se responde vacío en lugar de mostrar un error en cada pantalla.
+const sinBackend = <T,>(valor: T) => Promise.resolve(valor);
 
 export type SystemParameters = {
   id: number;
@@ -171,7 +175,8 @@ export type CriticalAlert = {
   equipment: string;
   equipment_code: string;
   equipment_type_name: string;
-  failed_items: { identifier?: string; name?: string; text?: string }[];
+  /** Ítems críticos que no cumplieron. El backend envía item_identifier, item_text y notes. */
+  failed_items: { item_identifier?: string; item_text?: string; notes?: string; identifier?: string; name?: string; text?: string }[];
   reported_by: number;
   reported_by_name: string;
   triggered_at: string;
@@ -328,13 +333,13 @@ export const suiteApi = {
       solicitarApi<AssociatedDocument>("POST", `/suite/documents/${id}/replace/`, multipart(data)),
   },
   notifications: {
-    list: (unreadOnly = false) => solicitarApi<SuiteNotification[]>("GET", `/suite/notifications/${queryString({ unread: unreadOnly ? true : undefined })}`),
-    unreadCount: () => solicitarApi<{ unread_count: number }>("GET", "/suite/notifications/unread-count/"),
+    list: (unreadOnly = false) => usaDatosDePrueba ? sinBackend<SuiteNotification[]>([]) : solicitarApi<SuiteNotification[]>("GET", `/suite/notifications/${queryString({ unread: unreadOnly ? true : undefined })}`),
+    unreadCount: () => usaDatosDePrueba ? sinBackend({ unread_count: 0 }) : solicitarApi<{ unread_count: number }>("GET", "/suite/notifications/unread-count/"),
     markRead: (id: number) => solicitarApi<SuiteNotification>("POST", `/suite/notifications/${id}/mark-read/`),
     markAllRead: () => solicitarApi<{ marked_read: number }>("POST", "/suite/notifications/mark-all-read/"),
   },
   criticalAlerts: {
-    list: (status?: string) => solicitarApi<CriticalAlert[]>("GET", `/suite/critical-alerts/${queryString({ status })}`),
-    active: () => solicitarApi<CriticalAlert[]>("GET", "/suite/critical-alerts/active/"),
+    list: (status?: string) => usaDatosDePrueba ? sinBackend<CriticalAlert[]>([]) : solicitarApi<CriticalAlert[]>("GET", `/suite/critical-alerts/${queryString({ status })}`),
+    active: () => usaDatosDePrueba ? sinBackend<CriticalAlert[]>([]) : solicitarApi<CriticalAlert[]>("GET", "/suite/critical-alerts/active/"),
   },
 };

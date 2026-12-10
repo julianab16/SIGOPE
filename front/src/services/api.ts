@@ -283,7 +283,7 @@ export function solicitarApi<T>(
   campos: Campos = {},
 ): Promise<T> {
   if (!API_URL) {
-    return Promise.reject(new ApiError(0, { detail: ["El backend no está configurado."] }));
+    return Promise.reject(new ApiError(0, { detail: ["Esta sección no está disponible en este momento."] }));
   }
   return http<T>(metodo, ruta, cuerpo, campos);
 }

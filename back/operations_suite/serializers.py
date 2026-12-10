@@ -239,18 +239,27 @@ class WorkshopNewsListSerializer(serializers.ModelSerializer):
     def get_originated_from_critical_item(self, obj) -> bool:
         if "[ÍTEM CRÍTICO]" in (obj.notes or "") or "[ITEM CRITICO]" in (obj.notes or ""):
             return True
-        return self._related_critical_inspection(obj) is not None
+        insp = self._related_critical_inspection(obj)
+        if insp is None:
+            return False
+        # Solo es crítica si la inspección de origen falló en un ítem crítico o quedó
+        # con resultado crítico (el mismo criterio de las alertas críticas). Una
+        # inspección con fallas solo en ítems no críticos no la vuelve crítica.
+        return (
+            insp.global_result == Inspection.GlobalResult.CRITICAL_FAILURE
+            or bool(self.get_critical_items(obj))
+        )
 
     def get_critical_items(self, obj) -> list[dict]:
-        insp = self._related_critical_inspection(obj)
-        if not insp:
-            return []
-        failed = InspectionResponse.objects.filter(
-            inspection=insp,
-            item__is_critical=True,
-            result=InspectionResponse.Result.DOES_NOT_COMPLY,
-        ).select_related("item")
-        return [{"identifier": r.item.identifier, "name": r.item.name} for r in failed]
+        if not hasattr(obj, "_cached_critical_items"):
+            insp = self._related_critical_inspection(obj)
+            failed = [] if not insp else InspectionResponse.objects.filter(
+                inspection=insp,
+                item__is_critical=True,
+                result=InspectionResponse.Result.DOES_NOT_COMPLY,
+            ).select_related("item")
+            obj._cached_critical_items = [{"identifier": r.item.identifier, "name": r.item.name} for r in failed]
+        return obj._cached_critical_items
 
     def get_evidences(self, obj) -> list[dict]:
         ct_news = ContentType.objects.get_for_model(News)
@@ -327,13 +336,33 @@ class EvaluateNewsSerializer(serializers.Serializer):
 
         decision = self.validated_data["decision"]
         maintenance = None
+        # Si la novedad ya tiene un mantenimiento abierto (programado a mano antes de
+        # evaluarla), la evaluación lo reutiliza en lugar de crear uno duplicado.
+        open_maintenance = (
+            news.maintenances.filter(
+                status__in=(Maintenance.Status.SCHEDULED, Maintenance.Status.IN_PROGRESS)
+            )
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        if decision == NewsEvaluation.Decision.DISCARD and open_maintenance:
+            raise serializers.ValidationError(
+                {
+                    "decision": (
+                        f"La novedad tiene el mantenimiento #{open_maintenance.pk} abierto. "
+                        "Cancélalo antes de descartarla."
+                    )
+                }
+            )
 
         if decision == NewsEvaluation.Decision.APPROVE_MAINTENANCE:
-            maintenance = Maintenance.objects.create(
+            maintenance = open_maintenance or Maintenance.objects.create(
                 equipment=news.equipment,
                 maintenance_type=self.validated_data["maintenance_type"],
-                scheduled_date=self.validated_data.get("scheduled_date") or date.today(),
+                scheduled_date=self.validated_data.get("scheduled_date") or timezone.localdate(),
                 priority=self.validated_data.get("priority", Maintenance.Priority.HIGH),
+                # La evaluación del jefe de taller describe el trabajo a realizar.
+                description=self.validated_data["justification"],
                 created_by=user,
                 novedad=news,
             )

@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from rest_framework import serializers
 
 from catalog.models import Equipment
@@ -187,7 +188,59 @@ class MaintenanceSerializer(serializers.ModelSerializer):
         novedad = attrs.get("novedad", getattr(self.instance, "novedad", None))
         if novedad and equipment and novedad.equipment_id != equipment.pk:
             raise serializers.ValidationError({"novedad": "La novedad debe corresponder al mismo equipo."})
+        if novedad and not (self.instance and self.instance.novedad_id == novedad.pk):
+            evaluation = getattr(novedad, "workshop_evaluation", None)
+            if evaluation is not None and evaluation.decision == "descartar":
+                raise serializers.ValidationError({"novedad": "La novedad fue descartada y no admite mantenimientos."})
+        if novedad:
+            # Una novedad no puede quedar enlazada a dos mantenimientos abiertos a la vez.
+            open_maintenance = novedad.maintenances.filter(
+                status__in=(Maintenance.Status.SCHEDULED, Maintenance.Status.IN_PROGRESS)
+            )
+            if self.instance:
+                open_maintenance = open_maintenance.exclude(pk=self.instance.pk)
+            existing = open_maintenance.order_by("-created_at", "-pk").first()
+            if existing:
+                raise serializers.ValidationError(
+                    {"novedad": f"La novedad ya tiene el mantenimiento #{existing.pk} abierto."}
+                )
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
-        return Maintenance.objects.create(created_by=self.context["request"].user, **validated_data)
+        user = self.context["request"].user
+        maintenance = Maintenance.objects.create(created_by=user, **validated_data)
+        if maintenance.novedad_id:
+            self._register_news_evaluation(maintenance, user)
+        return maintenance
+
+    def _register_news_evaluation(self, maintenance, user):
+        """Programar un mantenimiento desde una novedad equivale a evaluarla (HU-17).
+
+        La novedad pasa a "Evaluada" (deja de estar pendiente) y queda el registro de
+        quién la evaluó, el tipo de mantenimiento y la justificación, igual que al
+        evaluarla desde /api/suite/workshop/news/{id}/evaluate/.
+        """
+        # Import local: operations_suite.models depende de maintenance.models.
+        from operational_reports.models import News
+        from operations_suite.models import NewsEvaluation
+        from operations_suite.signals import attend_equipment_critical_alerts
+
+        news = maintenance.novedad
+        if not NewsEvaluation.objects.filter(news=news).exists():
+            NewsEvaluation.objects.create(
+                news=news,
+                decision=NewsEvaluation.Decision.APPROVE_MAINTENANCE,
+                maintenance_type=maintenance.maintenance_type,
+                justification=maintenance.description.strip() or f"Mantenimiento #{maintenance.pk} programado.",
+                generated_maintenance=maintenance,
+                evaluated_by=user,
+            )
+            attend_equipment_critical_alerts(
+                equipment=news.equipment,
+                user=user,
+                source=f"Evaluación de novedad #{news.pk}",
+            )
+        if news.status in (News.Status.REPORTED, News.Status.LEGACY_REPORTED):
+            news.status = News.Status.IN_REVIEW
+            news.save(update_fields=["status"])

@@ -1,5 +1,8 @@
 import tempfile
 from datetime import date, datetime, time, timedelta
+from datetime import timezone as dt_timezone
+from unittest.mock import patch
+from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
@@ -16,11 +19,11 @@ from catalog.models import (
     InspectionChecklist,
     ItemCategory,
 )
-from maintenance.models import Maintenance
+from maintenance.models import Maintenance, MaintenanceStatusHistory
 from operational_reports.models import Incident, News
-from inspections.models import Inspection
+from inspections.models import Inspection, InspectionResponse
 
-from .models import AssociatedDocument, CriticalAlert, Notification, SeverityCatalog, SSTTracking, SystemParameter
+from .models import AssociatedDocument, CriticalAlert, NewsEvaluation, NewsTypeCatalog, Notification, SeverityCatalog, SSTTracking, SystemParameter
 
 
 class OperationsSuiteApiTests(APITestCase):
@@ -240,6 +243,189 @@ class OperationsSuiteApiTests(APITestCase):
         discarded = self.client.get("/api/suite/workshop/news/?estado=descartada")
         self.assertEqual([row["id"] for row in discarded.data], [discarded_news.pk])
 
+    def test_hu17_scheduling_from_news_counts_as_evaluation_and_avoids_duplicates(self):
+        news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Ruido en caja de cambios",
+        )
+        self.client.force_authenticate(self.jefe)
+        payload = {
+            "equipment": self.equipment.identifier,
+            "maintenance_type": "correctivo",
+            "scheduled_date": "2026-12-15",
+            "priority": "media",
+            "description": "Revisar sincronizadores",
+            "novedad": news.pk,
+        }
+
+        # Programar desde la novedad la deja evaluada: ya no está pendiente
+        manual = self.client.post("/api/maintenance/", payload, format="json")
+        self.assertEqual(manual.status_code, status.HTTP_201_CREATED)
+        news.refresh_from_db()
+        self.assertEqual(news.status, News.Status.IN_REVIEW)
+        evaluation = NewsEvaluation.objects.get(news=news)
+        self.assertEqual(evaluation.decision, NewsEvaluation.Decision.APPROVE_MAINTENANCE)
+        self.assertEqual(evaluation.maintenance_type, "correctivo")
+        self.assertEqual(evaluation.justification, "Revisar sincronizadores")
+        self.assertEqual(evaluation.generated_maintenance_id, manual.data["id"])
+        self.assertEqual(evaluation.evaluated_by, self.jefe)
+        detail = self.client.get(f"/api/suite/workshop/news/{news.pk}/")
+        self.assertEqual(detail.data["estado"], "Evaluada")
+        pending = self.client.get("/api/suite/workshop/news/?estado=reported")
+        self.assertNotIn(news.pk, [row["id"] for row in pending.data])
+
+        # No se puede volver a evaluar ni descartar, ni abrir un segundo mantenimiento
+        for body in (
+            {"decision": "evaluar", "maintenance_type": "correctivo"},
+            {"decision": "descartar", "justification": "No requiere intervención."},
+        ):
+            again = self.client.post(f"/api/suite/workshop/news/{news.pk}/evaluate/", body, format="json")
+            self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
+        duplicate = self.client.post("/api/maintenance/", payload, format="json")
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Maintenance.objects.filter(novedad=news).count(), 1)
+
+        # Con el mantenimiento cancelado puede programarse otro sin duplicar la evaluación
+        Maintenance.objects.filter(pk=manual.data["id"]).update(status=Maintenance.Status.CANCELLED)
+        replacement = self.client.post("/api/maintenance/", payload, format="json")
+        self.assertEqual(replacement.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(NewsEvaluation.objects.filter(news=news).count(), 1)
+
+    def test_hu17_evaluation_copies_its_text_to_the_generated_maintenance(self):
+        news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Luces de freno apagadas",
+        )
+        self.client.force_authenticate(self.jefe)
+        evaluated = self.client.post(
+            f"/api/suite/workshop/news/{news.pk}/evaluate/",
+            {"decision": "evaluar", "maintenance_type": "correctivo", "justification": "Cambiar bombillos y revisar fusible"},
+            format="json",
+        )
+        self.assertEqual(evaluated.status_code, status.HTTP_201_CREATED)
+        maintenance = Maintenance.objects.get(pk=evaluated.data["generated_maintenance"])
+        self.assertEqual(maintenance.description, "Cambiar bombillos y revisar fusible")
+
+    def test_hu17_evaluation_schedules_with_colombia_date_not_server_date(self):
+        news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Pérdida de presión",
+        )
+        self.client.force_authenticate(self.jefe)
+        # 8 de diciembre 01:00 UTC = 7 de diciembre 20:00 en Bogotá
+        ahora_utc = datetime(2026, 12, 8, 1, 0, tzinfo=dt_timezone.utc)
+        with patch("django.utils.timezone.now", return_value=ahora_utc):
+            evaluated = self.client.post(
+                f"/api/suite/workshop/news/{news.pk}/evaluate/",
+                {"decision": "evaluar", "maintenance_type": "correctivo"},
+                format="json",
+            )
+        self.assertEqual(evaluated.status_code, status.HTTP_201_CREATED)
+        maintenance = Maintenance.objects.get(pk=evaluated.data["generated_maintenance"])
+        self.assertEqual(maintenance.scheduled_date, date(2026, 12, 7))
+
+    def test_hu16_news_is_critical_only_when_a_critical_item_failed(self):
+        cat = ItemCategory.objects.create(name="General")
+        limpieza = ChecklistItem.objects.create(identifier="ITM-LIM-01", name="Limpieza", category=cat, is_critical=False)
+        freno = ChecklistItem.objects.create(identifier="ITM-FRE-01", name="Freno de servicio", category=cat, is_critical=True)
+        checklist = InspectionChecklist.objects.create(identifier="CHK-CRIT", name="Lista criticidad")
+
+        def novedad_desde_inspeccion(item, descripcion):
+            inspection = Inspection.objects.create(
+                equipment=self.equipment, checklist=checklist, checklist_version=1,
+                performed_by=self.operario, status=Inspection.Status.COMPLETED,
+            )
+            InspectionResponse.objects.create(
+                inspection=inspection, item=item, result=InspectionResponse.Result.DOES_NOT_COMPLY,
+            )
+            return News.objects.create(
+                equipment=self.equipment, reported_by=self.operario, type=News.Type.DAMAGE,
+                description=descripcion, source_inspection=inspection,
+            )
+
+        no_critica = novedad_desde_inspeccion(limpieza, "Cabina sucia")
+        critica = novedad_desde_inspeccion(freno, "Freno no responde")
+        self.client.force_authenticate(self.jefe)
+
+        detalle = self.client.get(f"/api/suite/workshop/news/{no_critica.pk}/")
+        self.assertFalse(detalle.data["originated_from_critical_item"])
+        self.assertEqual(detalle.data["critical_items"], [])
+
+        detalle = self.client.get(f"/api/suite/workshop/news/{critica.pk}/")
+        self.assertTrue(detalle.data["originated_from_critical_item"])
+        self.assertEqual([item["name"] for item in detalle.data["critical_items"]], ["Freno de servicio"])
+
+        # El filtro de la API aplica el mismo criterio
+        filtradas = self.client.get("/api/suite/workshop/news/?solo_criticas=true")
+        self.assertEqual([row["id"] for row in filtradas.data], [critica.pk])
+
+    def test_hu17_evaluation_reuses_open_maintenance_from_previous_data(self):
+        # Datos anteriores al cambio: novedad con mantenimiento abierto y sin evaluación
+        news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Fuga en manguera",
+        )
+        existing = Maintenance.objects.create(
+            equipment=self.equipment,
+            maintenance_type=Maintenance.MaintenanceType.CORRECTIVE,
+            scheduled_date=date(2026, 12, 15),
+            priority=Maintenance.Priority.HIGH,
+            created_by=self.jefe,
+            novedad=news,
+        )
+        self.client.force_authenticate(self.jefe)
+
+        discard = self.client.post(
+            f"/api/suite/workshop/news/{news.pk}/evaluate/",
+            {"decision": "descartar", "justification": "No aplica."},
+            format="json",
+        )
+        self.assertEqual(discard.status_code, status.HTTP_400_BAD_REQUEST)
+
+        evaluate = self.client.post(
+            f"/api/suite/workshop/news/{news.pk}/evaluate/",
+            {"decision": "evaluar", "maintenance_type": "correctivo"},
+            format="json",
+        )
+        self.assertEqual(evaluate.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(evaluate.data["generated_maintenance"], existing.pk)
+        self.assertEqual(Maintenance.objects.filter(novedad=news).count(), 1)
+
+    def test_hu17_discarded_news_cannot_get_a_maintenance(self):
+        news = News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.DAMAGE,
+            description="Rayón en cabina",
+        )
+        self.client.force_authenticate(self.jefe)
+        self.client.post(
+            f"/api/suite/workshop/news/{news.pk}/evaluate/",
+            {"decision": "descartar", "justification": "Daño superficial."},
+            format="json",
+        )
+        created = self.client.post(
+            "/api/maintenance/",
+            {
+                "equipment": self.equipment.identifier,
+                "maintenance_type": "correctivo",
+                "scheduled_date": "2026-12-15",
+                "priority": "baja",
+                "novedad": news.pk,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Maintenance.objects.filter(novedad=news).exists())
+
     # --- HU-27 ---
     def test_hu27_sst_tracking_observations_actions_and_closing_rule(self):
         incident = Incident.objects.create(
@@ -390,9 +576,11 @@ class OperationsSuiteApiTests(APITestCase):
         self.assertTrue(downloaded["Content-Disposition"].startswith("attachment;"))
         self.assertIn("SOAT equipo.pdf", downloaded["Content-Disposition"])
         self.assertEqual(version_viewed.status_code, status.HTTP_200_OK)
-        viewed.close()
-        downloaded.close()
-        version_viewed.close()
+        # Leer el contenido cierra el archivo. No se usa response.close(): dispara la
+        # señal request_finished, que cierra la conexión a la base de datos y hacía
+        # fallar todas las pruebas que corrían después.
+        for response in (viewed, downloaded, version_viewed):
+            self.assertTrue(b"".join(response.streaming_content))
 
         self.client.force_authenticate(self.operario)
         denied = self.client.get(f"/api/suite/documents/{document_id}/download/")
@@ -857,3 +1045,147 @@ class OperationsSuiteApiTests(APITestCase):
         self.assertEqual(alert.status, CriticalAlert.Status.ATTENDED)
         self.assertFalse(alert.is_highlighted)
         self.assertEqual(alert.attended_by, self.jefe)
+
+    # --- HU-35 a HU-37 ---
+    def test_hu35_sst_statistics_match_filtered_records_and_group_by_category(self):
+        checklist = InspectionChecklist.objects.create(
+            identifier="STAT-CHECK", name="Lista estadística"
+        )
+        inspection = Inspection.objects.create(
+            equipment=self.equipment, checklist=checklist, checklist_version=1,
+            performed_by=self.operario, status=Inspection.Status.COMPLETED,
+        )
+        outside_inspection = Inspection.objects.create(
+            equipment=self.equipment, checklist=checklist, checklist_version=1,
+            performed_by=self.operario, status=Inspection.Status.COMPLETED,
+        )
+        previous_day = timezone.localdate() - timedelta(days=1)
+        Inspection.objects.filter(pk=outside_inspection.pk).update(
+            performed_at=timezone.make_aware(datetime.combine(previous_day, time(12)))
+        )
+        news = News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type=News.Type.DAMAGE, description="Daño actual",
+        )
+        outside_news = News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE, description="Falla anterior",
+        )
+        News.objects.filter(pk=outside_news.pk).update(
+            reported_at=timezone.make_aware(datetime.combine(previous_day, time(12)))
+        )
+        incident = Incident.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            occurred_at=timezone.now(), description="Incidente grave",
+            severity=Incident.Severity.HIGH,
+        )
+
+        self.client.force_authenticate(self.sst)
+        response = self.client.get(
+            "/api/suite/statistics/sst/",
+            {
+                "fecha_desde": timezone.localdate().isoformat(),
+                "fecha_hasta": timezone.localdate().isoformat(),
+                "equipo": self.equipment.identifier,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["inspections"]["total"], 1)
+        self.assertEqual(response.data["inspections"]["by_type"], [{"type": checklist.name, "total": 1}])
+        self.assertEqual(response.data["news"]["total"], 1)
+        self.assertEqual(response.data["news"]["by_type"], [{"type": News.Type.DAMAGE, "total": 1}])
+        self.assertEqual(response.data["incidents"]["total"], 1)
+        self.assertEqual(
+            response.data["incidents"]["by_severity"],
+            [{"severity": Incident.Severity.HIGH, "label": "Grave", "total": 1}],
+        )
+        no_matches = self.client.get("/api/suite/statistics/sst/?severidad=leve")
+        self.assertEqual(no_matches.status_code, status.HTTP_200_OK)
+        self.assertEqual(no_matches.data["incidents"]["total"], 0)
+        self.assertEqual(response.data["inspections"]["by_equipment"][0]["equipment__identifier"], self.equipment.identifier)
+        self.assertEqual(inspection.equipment_id, news.equipment_id)
+        self.assertEqual(incident.equipment_id, self.equipment.identifier)
+
+        NewsTypeCatalog.objects.create(code="derrame_quimico", name="Derrame químico")
+        News.objects.create(
+            equipment=self.equipment, reported_by=self.operario,
+            type="derrame_quimico", description="Derrame en el área de trabajo",
+        )
+        custom_type = self.client.get("/api/suite/statistics/sst/?tipo=derrame_quimico")
+        self.assertEqual(custom_type.status_code, status.HTTP_200_OK)
+        self.assertEqual(custom_type.data["news"]["total"], 1)
+
+    def test_hu36_maintenance_statistics_use_status_history_for_average_duration(self):
+        today = timezone.localdate()
+        finished_at = timezone.now()
+        maintenance = Maintenance.objects.create(
+            equipment=self.equipment,
+            maintenance_type=Maintenance.MaintenanceType.CORRECTIVE,
+            scheduled_date=today,
+            priority=Maintenance.Priority.HIGH,
+            created_by=self.admin,
+            status=Maintenance.Status.FINISHED,
+            finished_at=finished_at,
+        )
+        MaintenanceStatusHistory.objects.create(
+            maintenance=maintenance,
+            previous_status=Maintenance.Status.SCHEDULED,
+            new_status=Maintenance.Status.IN_PROGRESS,
+            changed_by=self.jefe,
+        )
+        MaintenanceStatusHistory.objects.filter(maintenance=maintenance).update(
+            changed_at=finished_at - timedelta(hours=3)
+        )
+        News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.MECHANICAL_FAILURE,
+            description="Falla asociada al equipo",
+        )
+
+        self.client.force_authenticate(self.jefe)
+        response = self.client.get(
+            "/api/suite/statistics/maintenance/",
+            {
+                "fecha_desde": today.isoformat(), "fecha_hasta": today.isoformat(),
+                "equipo": self.equipment.identifier,
+            },
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["by_type"], [{"type": Maintenance.MaintenanceType.CORRECTIVE, "total": 1}])
+        self.assertEqual(response.data["by_status"], [{"status": Maintenance.Status.FINISHED, "total": 1}])
+        self.assertEqual(response.data["most_maintenances"][0]["total"], 1)
+        self.assertEqual(response.data["most_failures"][0]["total"], 1)
+        self.assertAlmostEqual(response.data["average_duration"]["hours"], 3)
+
+        self.client.force_authenticate(self.operario)
+        denied = self.client.get("/api/suite/statistics/maintenance/")
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_hu37_sst_report_exports_pdf_and_excel_with_generation_metadata(self):
+        News.objects.create(
+            equipment=self.equipment,
+            reported_by=self.operario,
+            type=News.Type.DAMAGE,
+            description="Reporte exportable",
+        )
+        self.client.force_authenticate(self.sst)
+        xlsx = self.client.get("/api/suite/sst/reports/export/?formato=xlsx")
+        pdf = self.client.get("/api/suite/sst/reports/export/?formato=pdf")
+        self.assertEqual(xlsx.status_code, status.HTTP_200_OK)
+        self.assertIn("spreadsheetml.sheet", xlsx["Content-Type"])
+        self.assertTrue(xlsx["Content-Disposition"].endswith(".xlsx\""))
+        from openpyxl import load_workbook
+        workbook = load_workbook(BytesIO(xlsx.content), read_only=True)
+        sheet = workbook["Reporte SST"]
+        self.assertEqual(sheet["A2"].value, "Usuario")
+        self.assertEqual(sheet["B2"].value, f"{self.sst.full_name} ({self.sst.username})")
+        self.assertEqual(sheet["A4"].value, "Cantidad de registros")
+        self.assertEqual(sheet["B4"].value, 1)
+        self.assertEqual(sheet["A7"].value, "news")
+        self.assertEqual(pdf.status_code, status.HTTP_200_OK)
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+        invalid_format = self.client.get("/api/suite/sst/reports/export/?formato=csv")
+        self.assertEqual(invalid_format.status_code, status.HTTP_400_BAD_REQUEST)

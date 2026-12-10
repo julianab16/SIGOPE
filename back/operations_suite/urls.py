@@ -18,6 +18,7 @@ from .views import (
     SystemParameterView,
     WorkshopNewsViewSet,
 )
+from .statistics import MaintenanceStatisticsView, SSTReportExportView, SSTStatisticsView
 
 router = DefaultRouter()
 router.register("catalogs/news-types", NewsTypeCatalogViewSet, basename="suite-news-types")
@@ -31,6 +32,9 @@ router.register("critical-alerts", CriticalAlertViewSet, basename="suite-critica
 
 urlpatterns = [
     path("dashboard/", DashboardView.as_view(), name="suite-dashboard"),
+    path("statistics/sst/", SSTStatisticsView.as_view(), name="suite-sst-statistics"),
+    path("statistics/maintenance/", MaintenanceStatisticsView.as_view(), name="suite-maintenance-statistics"),
+    path("sst/reports/export/", SSTReportExportView.as_view(), name="suite-sst-report-export"),
     path("", include(router.urls)),
     path("parameters/", SystemParameterView.as_view(), name="suite-parameters"),
     path("parameters/history/", SystemParameterHistoryView.as_view(), name="suite-parameters-history"),

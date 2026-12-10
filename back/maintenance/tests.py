@@ -3,6 +3,10 @@ import json
 from datetime import date
 from io import StringIO
 
+import tempfile
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -314,3 +318,78 @@ class MaintenanceWorkflowTests(APITestCase):
         )
         self.assertEqual(duplicate_ids.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(inactive_user.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_uploaded_evidence_can_be_opened_from_its_url(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            uploaded = self.client.post(
+                "/api/evidence/",
+                {
+                    "record_type": "maintenance",
+                    "record_id": self.maintenance.pk,
+                    "file": SimpleUploadedFile("foto.png", b"\x89PNG\r\n\x1a\n", content_type="image/png"),
+                },
+                format="multipart",
+            )
+            self.assertEqual(uploaded.status_code, status.HTTP_201_CREATED)
+            detail = self.client.get(f"/api/maintenance/{self.maintenance.pk}/")
+            url = detail.data["evidences"][0]["url"]
+            self.assertIn("/media/evidence/maintenance/", url)
+            opened = self.client.get(url.split("testserver", 1)[-1])
+            self.assertEqual(opened.status_code, status.HTTP_200_OK)
+            self.assertEqual(b"".join(opened.streaming_content), b"\x89PNG\r\n\x1a\n")
+            # Fuera de evidence/ no se publica nada (los documentos van por su endpoint protegido)
+            self.assertEqual(self.client.get("/media/documents/x.pdf").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_cancelling_in_progress_maintenance_releases_equipment(self):
+        MaintenanceAssignment.objects.create(maintenance=self.maintenance, user=self.user, assigned_by=self.user)
+        url = f"/api/maintenance/{self.maintenance.pk}/status/"
+        self.client.post(url, {"status": Maintenance.Status.IN_PROGRESS}, format="json")
+        self.equipment.refresh_from_db()
+        self.assertEqual(self.equipment.status, Equipment.Status.MAINTENANCE)
+
+        cancelled = self.client.post(url, {"status": Maintenance.Status.CANCELLED, "reason": "Se envía a garantía"}, format="json")
+        self.assertEqual(cancelled.status_code, status.HTTP_200_OK)
+        self.equipment.refresh_from_db()
+        self.assertEqual(self.equipment.status, Equipment.Status.USABLE)
+
+    def test_cancelling_keeps_equipment_in_maintenance_if_another_is_in_progress(self):
+        other = Maintenance.objects.create(
+            equipment=self.equipment, maintenance_type=Maintenance.MaintenanceType.CORRECTIVE,
+            scheduled_date=date(2026, 12, 1), priority=Maintenance.Priority.HIGH, created_by=self.user,
+        )
+        for item in (self.maintenance, other):
+            MaintenanceAssignment.objects.create(maintenance=item, user=self.user, assigned_by=self.user)
+            self.client.post(f"/api/maintenance/{item.pk}/status/", {"status": Maintenance.Status.IN_PROGRESS}, format="json")
+
+        self.client.post(
+            f"/api/maintenance/{self.maintenance.pk}/status/",
+            {"status": Maintenance.Status.CANCELLED, "reason": "Duplicado"},
+            format="json",
+        )
+        self.equipment.refresh_from_db()
+        self.assertEqual(self.equipment.status, Equipment.Status.MAINTENANCE)
+
+    def test_action_responses_include_the_change_just_made(self):
+        other = User.objects.create_user(
+            username="mechanic", password="Password-12345", document="99990002",
+            full_name="Mecanico Uno", role=User.Role.OPERARIO,
+        )
+        base = f"/api/maintenance/{self.maintenance.pk}"
+        assigned = self.client.put(f"{base}/assign/", {"responsible_ids": [other.pk]}, format="json")
+        self.assertEqual(assigned.data["responsible_users"], [other.pk])
+        self.assertEqual(len(assigned.data["assignments"]), 1)
+
+        rescheduled = self.client.post(f"{base}/reschedule/", {"scheduled_date": "2026-12-20", "reason": "Repuesto"}, format="json")
+        self.assertEqual(rescheduled.data["scheduled_date"], "2026-12-20")
+        self.assertEqual(len(rescheduled.data["reschedules"]), 1)
+
+        started = self.client.post(f"{base}/status/", {"status": Maintenance.Status.IN_PROGRESS}, format="json")
+        self.assertEqual(started.data["status"], Maintenance.Status.IN_PROGRESS)
+        self.assertEqual(started.data["status_history"][-1]["new_status"], Maintenance.Status.IN_PROGRESS)
+        self.assertEqual(started.data["equipment_status"], Equipment.Status.MAINTENANCE)
+
+        MaintenanceActivity.objects.create(maintenance=self.maintenance, description="Cambio de filtro", performed_on=date(2026, 12, 20))
+        finished = self.client.post(f"{base}/finish/", {"final_observations": "OK"}, format="json")
+        self.assertEqual(finished.data["status"], Maintenance.Status.FINISHED)
+        self.assertEqual(finished.data["status_history"][-1]["new_status"], Maintenance.Status.FINISHED)
+        self.assertEqual(finished.data["equipment_status"], Equipment.Status.USABLE)

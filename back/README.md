@@ -478,6 +478,37 @@ Acceden administradores, SST con permiso SST y roles de solo lectura. Los
 indicadores se limitan además a los módulos que el rol puede consultar:
 inspecciones, incidentes, reportes, mantenimientos y SST.
 
+### Estadísticas SST y taller, y exportación SST (HU-35 a HU-37)
+
+`GET /api/suite/statistics/sst/` entrega totales y agrupaciones por mes,
+equipo, lista/tipo, estado y resultado de inspección; novedades por tipo y
+estado; e incidentes por severidad y estado. `GET
+/api/suite/statistics/maintenance/` agrupa mantenimientos por tipo, estado y
+mes, lista los diez equipos con más mantenimientos y más fallas, y calcula el
+tiempo promedio de las órdenes finalizadas. Las fallas se cuentan desde
+novedades de tipo `mechanical_failure`. La duración va desde el primer cambio
+a “en ejecución” hasta `finished_at`; si falta ese historial, usa `created_at`.
+
+Ambas rutas aceptan `fecha_desde` y `fecha_hasta` en `YYYY-MM-DD`, más `equipo`
+(el código del equipo, por ejemplo `EXC-001`). Estadísticas SST aceptan
+adicionalmente `tipo` para filtrar novedades y `severidad` para incidentes.
+SST requiere permiso de lectura en el módulo SST; mantenimiento requiere
+permiso de lectura en mantenimiento. Se respetan las reglas de visibilidad de
+registros existentes.
+
+`GET /api/suite/sst/reports/export/?formato=xlsx|pdf` genera el reporte de
+inspecciones, novedades e incidentes con los filtros de fecha, equipo,
+`tipo_registro` (`inspection`, `news` o `incident`), `tipo`, `estado` y
+`severidad`. El archivo incorpora fecha, usuario, filtros y cantidad de filas.
+La respuesta se genera en la petición y no se conserva en disco.
+
+```bash
+curl "$BASE/api/suite/statistics/sst/?fecha_desde=2026-01-01&fecha_hasta=2026-12-31&equipo=EXC-001" -H "$AUTH"
+curl "$BASE/api/suite/statistics/maintenance/?fecha_desde=2026-01-01&fecha_hasta=2026-12-31" -H "$AUTH"
+curl -OJ "$BASE/api/suite/sst/reports/export/?formato=xlsx&fecha_desde=2026-01-01&fecha_hasta=2026-12-31" -H "$AUTH"
+curl -OJ "$BASE/api/suite/sst/reports/export/?formato=pdf&tipo_registro=incident&severidad=grave" -H "$AUTH"
+```
+
 ### Resumen de uso de la plataforma (HU-08)
 
 `GET /api/accounts/platform-summary/` es exclusivo para administradores y

@@ -2,7 +2,6 @@
 import { useEffect, useState } from "react";
 import { Cargando, ClaveTemporal, Drawer, Field, Icon, Status, Switch, Tabs, Toast, btnGhost, btnPrimary, card, erroresDeFormulario, input, td, textoError, th, type Aviso } from "../components/ui";
 import { api } from "../services/api";
-import { usuarioGenerado } from "../services/codigos";
 import { LICENCIAS, MODULOS, NIVELES, type DatosUsuario, type Modulo, type Nivel, type Rol, type Usuario } from "../types";
 
 export default function UsuariosRoles() {
@@ -26,7 +25,7 @@ function Usuarios({ roles }: { roles: Rol[] }) {
   const [errores, setErrores] = useState<Record<string, string>>({});
   const [guardando, setGuardando] = useState(false);
   const [reset, setReset] = useState<Usuario | null>(null);
-  const [clave, setClave] = useState<{ usuario: string; clave: string } | null>(null);
+  const [clave, setClave] = useState<{ usuario: string; documento: string; clave: string } | null>(null);
   const [aviso, setAviso] = useState<Aviso>(null);
 
   useEffect(() => { api.usuarios.listar().then(setLista).catch((e) => setAviso({ texto: textoError(e), error: true })); }, []);
@@ -53,7 +52,7 @@ function Usuarios({ roles }: { roles: Rol[] }) {
       } else {
         const { claveTemporal, ...u } = await api.usuarios.crear(d);
         setLista([u, ...lista]);
-        if (claveTemporal) setClave({ usuario: u.nombre, clave: claveTemporal });
+        if (claveTemporal) setClave({ usuario: u.nombre, documento: u.documento, clave: claveTemporal });
       }
       setAviso({ texto: form.id ? "Cambios guardados" : "Usuario creado" }); setForm(null);
     } catch (err) {
@@ -69,7 +68,7 @@ function Usuarios({ roles }: { roles: Rol[] }) {
     } catch (err) { setAviso({ texto: textoError(err), error: true }); }
   };
   const restablecer = async (u: Usuario) => {
-    try { setClave({ usuario: u.nombre, clave: await api.usuarios.restablecerClave(u.id) }); }
+    try { setClave({ usuario: u.nombre, documento: u.documento, clave: await api.usuarios.restablecerClave(u.id) }); }
     catch (err) { setAviso({ texto: textoError(err), error: true }); }
     setReset(null);
   };
@@ -78,21 +77,21 @@ function Usuarios({ roles }: { roles: Rol[] }) {
     <div className="mb-5 grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-4">{([["Usuarios activos", lista.filter((u) => u.activo).length], ["Inactivos", lista.filter((u) => !u.activo).length], ["Operarios", lista.filter((u) => u.rol === "Operario").length], ["Roles", roles.length]] as const).map(([l, v]) => <article key={l} className={`${card} p-5`}><p className="text-sm font-bold text-slate-500">{l}</p><p className="mt-1 text-3xl font-black">{v}</p></article>)}</div>
     <article className={`${card} overflow-hidden`}>
       <div className="flex flex-col gap-3 p-4 sm:p-5 md:flex-row md:items-center">
-        <label className="relative min-w-0 flex-1"><Icon name="search" size={19} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" /><input value={q} onChange={(e) => setQ(e.target.value)} className={`${input} w-full border-slate-200 pl-11`} placeholder="Buscar por nombre, documento o usuario" /></label>
+        <label className="relative min-w-0 flex-1"><Icon name="search" size={19} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" /><input value={q} onChange={(e) => setQ(e.target.value)} className={`${input} w-full border-slate-200 pl-11`} placeholder="Buscar por nombre o documento" /></label>
         <select value={rol} onChange={(e) => setRol(e.target.value)} className={`${input} w-full shrink-0 border-slate-200 md:w-56`}><option>Todos</option>{roles.map((r) => <option key={r.id}>{r.nombre}</option>)}</select>
         <button className={btnPrimary} onClick={() => abrir()}><Icon name="plus" size={19} />Nuevo usuario</button>
       </div>
       <ul className="divide-y divide-slate-100 border-t border-slate-100 lg:hidden">{vistos.map((u) => <li key={u.id} className={`p-4 ${u.activo ? "" : "bg-slate-50/60"}`}>
         <div className="flex items-start gap-3"><Iniciales u={u} />
-          <div className="min-w-0 flex-1"><p className={`font-black ${u.activo ? "" : "text-slate-400"}`}>{u.nombre}</p><p className="mt-0.5 text-sm font-semibold text-slate-500">{u.rol} · {u.usuario}</p><p className="text-xs font-semibold text-slate-400">C.C. {u.documento}</p></div>
+          <div className="min-w-0 flex-1"><p className={`font-black ${u.activo ? "" : "text-slate-400"}`}>{u.nombre}</p><p className="mt-0.5 text-sm font-semibold text-slate-500">{u.rol}</p><p className="text-xs font-semibold text-slate-400">C.C. {u.documento}</p></div>
           <Status type={u.activo ? "ok" : "neutral"}>{u.activo ? "Activo" : "Inactivo"}</Status></div>
         <div className="mt-3 grid grid-cols-3 gap-2"><button onClick={() => abrir(u)} className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 text-xs font-black text-slate-700"><Icon name="edit" size={16} />Editar</button><button onClick={() => setReset(u)} className="flex h-11 items-center justify-center gap-1.5 rounded-xl bg-slate-100 text-xs font-black text-slate-700"><Icon name="key" size={16} />Clave</button><button onClick={() => cambiarEstado(u)} className={`h-11 rounded-xl text-xs font-black ${u.activo ? "bg-red-50 text-red-600" : "bg-emerald-50 text-emerald-700"}`}>{u.activo ? "Desactivar" : "Activar"}</button></div>
       </li>)}</ul>
       <table className="hidden w-full border-t border-slate-100 lg:table">
-        <thead className="bg-slate-50"><tr><th className={th}>Nombre</th><th className={th}>Documento</th><th className={th}>Usuario</th><th className={th}>Rol</th><th className={th}>Estado</th><th className={`${th} text-right`}>Acciones</th></tr></thead>
+        <thead className="bg-slate-50"><tr><th className={th}>Nombre</th><th className={th}>Documento</th><th className={th}>Rol</th><th className={th}>Estado</th><th className={`${th} text-right`}>Acciones</th></tr></thead>
         <tbody>{vistos.map((u) => <tr key={u.id} className={`border-t border-slate-100 ${u.activo ? "" : "bg-slate-50/60 text-slate-400"}`}>
           <td className={td}><div className="flex items-center gap-3"><Iniciales u={u} /><span className="font-black">{u.nombre}</span></div></td>
-          <td className={`${td} font-semibold`}>{u.documento}</td><td className={`${td} font-semibold`}>{u.usuario}</td><td className={`${td} font-bold`}>{u.rol}</td>
+          <td className={`${td} font-semibold`}>{u.documento}</td><td className={`${td} font-bold`}>{u.rol}</td>
           <td className={td}><Status type={u.activo ? "ok" : "neutral"}>{u.activo ? "Activo" : "Inactivo"}</Status></td>
           <td className={td}><div className="ml-auto grid w-max grid-cols-[2.5rem_2.5rem_6rem] items-center gap-1">
             <button onClick={() => abrir(u)} title="Editar" className="grid size-10 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"><Icon name="edit" size={18} /></button>
@@ -106,11 +105,11 @@ function Usuarios({ roles }: { roles: Rol[] }) {
     {form && <Drawer title={form.id ? "Editar usuario" : "Nuevo usuario"} subtitle="Los campos marcados con * son obligatorios." onClose={() => setForm(null)} footer={<><button className={`${btnGhost} flex-1`} onClick={() => setForm(null)}>Cancelar</button><button disabled={guardando} className={`${btnPrimary} flex-1`} onClick={guardar}><Icon name="check" size={19} />{guardando ? "Guardando..." : "Guardar"}</button></>}>
       <Field label="Nombre completo *" error={errores.nombre}><input className={`${input} w-full ${errores.nombre ? "border-red-500" : "border-slate-200"}`} value={form.data.nombre} onChange={(e) => set("nombre", e.target.value)} placeholder="Ej. Carlos Rodríguez" /></Field>
       <Field label="Número de documento *" error={errores.documento}><input className={`${input} w-full ${errores.documento ? "border-red-500" : "border-slate-200"}`} value={form.data.documento} onChange={(e) => set("documento", e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Cédula sin puntos" /></Field>
-      <UsuarioPrevio actual={form.usuarioActual} nuevo={usuarioGenerado(form.data.nombre, form.data.documento)} error={errores.usuario} />
+      <AccesoPrevio documento={form.data.documento} error={errores.usuario} />
       <Field label="Rol *"><select className={`${input} w-full border-slate-200`} value={form.data.rol} onChange={(e) => set("rol", e.target.value)}>{roles.map((r) => <option key={r.id}>{r.nombre}</option>)}</select></Field>
       <Field label="Licencias de conducción" error={errores.licencias}><div className="grid grid-cols-3 gap-2">{LICENCIAS.map((l) => { const on = form.data.licencias.includes(l); return <button key={l} type="button" role="checkbox" aria-checked={on} onClick={() => alternarLicencia(l)} className={`flex min-h-12 items-center justify-center gap-1.5 rounded-xl border-2 text-sm font-black ${on ? "border-[#F5B800] bg-[#F5B800]/15 text-[#684C00]" : "border-slate-200 text-slate-500"}`}>{on && <Icon name="check" size={16} />}{l}</button>; })}</div><p className="mt-1.5 text-xs font-semibold text-slate-400">El operario solo puede usar equipos cuyo tipo exige una licencia que tenga.</p></Field>
       <div className="flex items-center justify-between rounded-xl bg-slate-50 p-4"><div><p className="text-sm font-black">Usuario activo</p><p className="mt-0.5 text-xs font-semibold text-slate-500">Si lo desactivas, no podrá iniciar sesión.</p></div><Switch on={form.data.activo} onChange={(v) => set("activo", v)} /></div>
-      {!form.id && <div className="flex gap-3 rounded-xl bg-blue-50 p-4 text-sm font-semibold text-blue-800"><Icon name="info" className="mt-0.5 shrink-0" /><p>Se generará una contraseña temporal. El usuario deberá cambiarla en su primer ingreso.</p></div>}
+      {!form.id && <div className="flex gap-3 rounded-xl bg-blue-50 p-4 text-sm font-semibold text-blue-800"><Icon name="info" className="mt-0.5 shrink-0" /><p>Se generará una contraseña temporal. La persona ingresará con su número de documento y deberá cambiar la contraseña en su primer ingreso.</p></div>}
     </Drawer>}
 
     {reset && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40"><div className="w-[calc(100%-2rem)] max-w-[420px] rounded-2xl bg-white p-6 shadow-2xl">
@@ -119,21 +118,17 @@ function Usuarios({ roles }: { roles: Rol[] }) {
       <p className="mt-2 text-sm leading-relaxed text-slate-500">Se generará una contraseña temporal para <strong className="text-slate-800">{reset.nombre}</strong>. Deberá cambiarla al ingresar.</p>
       <div className="mt-6 flex gap-3"><button className={`${btnGhost} flex-1`} onClick={() => setReset(null)}>Cancelar</button><button className={`${btnPrimary} flex-1`} onClick={() => restablecer(reset)}>Restablecer</button></div>
     </div></div>}
-    {clave && <ClaveTemporal usuario={clave.usuario} clave={clave.clave} onClose={() => setClave(null)} />}
+    {clave && <ClaveTemporal usuario={clave.usuario} documento={clave.documento} clave={clave.clave} onClose={() => setClave(null)} />}
     {aviso && <Toast text={aviso.texto} error={aviso.error} onClose={() => setAviso(null)} />}
   </>;
 }
 
-/** El usuario para iniciar sesión no se escribe: se genera con el nombre y la cédula. */
-function UsuarioPrevio({ actual, nuevo, error }: { actual?: string; nuevo: string; error?: string }) {
-  const cambia = !!actual && !!nuevo && actual !== nuevo;
+/** Cómo iniciará sesión la persona: con su número de documento (el usuario generado se conserva, pero ya no es el acceso). */
+function AccesoPrevio({ documento, error }: { documento: string; error?: string }) {
   return <div className={`rounded-xl p-4 ${error ? "bg-red-50" : "bg-slate-50"}`}>
-    <p className="text-xs font-black uppercase tracking-wider text-slate-400">Usuario para iniciar sesión</p>
-    <p className="mt-1 font-mono text-lg font-black text-slate-800">{(cambia ? nuevo : actual || nuevo) || "—"}</p>
-    <p className="mt-1 text-xs font-semibold text-slate-500">
-      {cambia ? <>Cambiará de <strong className="font-mono">{actual}</strong> a <strong className="font-mono">{nuevo}</strong> al guardar. Avísale al usuario (también puede entrar con su cédula).</>
-        : "Se genera solo: inicial del nombre + cédula + inicial del último apellido."}
-    </p>
+    <p className="text-xs font-black uppercase tracking-wider text-slate-400">Inicio de sesión</p>
+    <p className="mt-1 font-mono text-lg font-black text-slate-800">{documento.trim() || "—"}</p>
+    <p className="mt-1 text-xs font-semibold text-slate-500">Ingresará con su número de documento y su contraseña.</p>
     {error && <p className="mt-1 text-xs font-bold text-red-600">{error}</p>}
   </div>;
 }

@@ -245,3 +245,85 @@ export type DatosMantenimiento = {
 
 export type FiltrosMantenimientos = { equipo?: string; estado?: EstadoMantenimiento | ""; prioridad?: Prioridad | ""; tipo?: TipoMantenimiento | "" };
 export type FiltrosHistorial = { desde?: string; hasta?: string; tipo?: TipoMantenimiento | "" };
+
+// ---------------------------------------------------------------------------
+// Consultas, evidencias, estadísticas y reportes SST (HU-25, HU-26, HU-35, HU-37)
+// y estadísticas de mantenimiento (HU-36). Por ahora se alimentan con datos
+// locales (services/sstDatos.ts); los estados siguen los del backend.
+// ---------------------------------------------------------------------------
+
+export type TipoRegistroSST = "Inspección" | "Novedad" | "Incidente";
+
+/** Archivo adjunto a un registro (HU-26): quién y cuándo lo adjuntó. */
+export type EvidenciaSST = { id: number; nombre: string; url: string; tipo: "imagen" | "pdf"; subidoPor: string; subidoEn: string };
+
+export type RespuestaInspeccionSST = { seccion: string; item: string; critico: boolean; resultado: "Cumple" | "No cumple" | "No aplica"; observacion: string };
+
+export type InspeccionSST = {
+  id: number;
+  fecha: string; // ISO
+  equipo: string;
+  tipoEquipo: string;
+  operario: string;
+  lista: string;
+  estado: "En progreso" | "Completada";
+  resultado: "Con falla crítica" | "Sin falla crítica";
+  respuestas: RespuestaInspeccionSST[];
+  observacionGeneral: string;
+  evidencias: EvidenciaSST[];
+};
+
+export type NovedadSST = {
+  id: number;
+  fecha: string; // ISO
+  equipo: string;
+  tipoEquipo: string;
+  operario: string;
+  tipo: string; // nombre del tipo de novedad
+  descripcion: string;
+  observacion: string;
+  estado: "Reportada" | "En revisión" | "Atendida" | "Cerrada";
+  evidencias: EvidenciaSST[];
+};
+
+export type SeveridadSST = "Leve" | "Media" | "Grave";
+
+export type IncidenteSST = {
+  id: number;
+  fecha: string; // ISO, cuando se reportó
+  ocurridoEn: string; // ISO
+  equipo: string;
+  tipoEquipo: string;
+  operario: string;
+  descripcion: string;
+  severidad: SeveridadSST;
+  estado: "Reportado" | "En revisión" | "En atención" | "Resuelto" | "Cerrado";
+  evidencias: EvidenciaSST[];
+};
+
+export type FiltrosRegistrosSST = {
+  desde?: string;
+  hasta?: string;
+  equipo?: string;
+  operario?: string;
+  estado?: string;
+  severidad?: SeveridadSST | "";
+  tipoNovedad?: string;
+  soloCriticas?: boolean;
+};
+
+/** Fila de los reportes exportables (HU-37); mismas columnas del reporte del backend. */
+export type FilaReporteSST = {
+  tipoRegistro: TipoRegistroSST;
+  id: number;
+  fecha: string;
+  equipo: string;
+  categoria: string;
+  estado: string;
+  severidad: string;
+  descripcion: string;
+  reportadoPor: string;
+};
+
+/** Conteo agrupado para tablas y gráficas de estadísticas. */
+export type ConteoSST = { etiqueta: string; total: number };

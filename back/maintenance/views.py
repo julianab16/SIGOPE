@@ -163,6 +163,14 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
         response["Content-Disposition"] = f'attachment; filename="mantenimientos-{stamp}.csv"'
         return response
 
+    def _fresh_response(self, maintenance):
+        """Responde con el mantenimiento recién leído de la base de datos.
+
+        `get_object()` trae responsables, historial y reprogramaciones precargados
+        antes del cambio; serializar esa instancia devolvía datos desactualizados.
+        """
+        return Response(self.get_serializer(self.get_queryset().get(pk=maintenance.pk)).data)
+
     def _ensure_open(self, maintenance):
         if maintenance.status in (Maintenance.Status.FINISHED, Maintenance.Status.CANCELLED):
             raise ValidationError("El mantenimiento está cerrado y no admite modificaciones.")
@@ -212,11 +220,21 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
             equipment = Equipment.objects.get(pk=maintenance.equipment_id)
             equipment.status = Equipment.Status.MAINTENANCE
             equipment.save(update_fields=("status",))
+        elif previous == Maintenance.Status.IN_PROGRESS:
+            # Cancelado en ejecución: el equipo vuelve a estar disponible, salvo que
+            # siga en otro mantenimiento en ejecución o lo hayan marcado fuera de servicio.
+            equipment = Equipment.objects.get(pk=maintenance.equipment_id)
+            other_in_progress = Maintenance.objects.filter(
+                equipment_id=maintenance.equipment_id, status=Maintenance.Status.IN_PROGRESS,
+            ).exclude(pk=maintenance.pk).exists()
+            if equipment.status == Equipment.Status.MAINTENANCE and not other_in_progress:
+                equipment.status = Equipment.Status.USABLE
+                equipment.save(update_fields=("status",))
         MaintenanceStatusHistory.objects.create(
             maintenance=maintenance, previous_status=previous, new_status=new_status,
             changed_by=request.user, reason=serializer.validated_data["reason"],
         )
-        return Response(self.get_serializer(maintenance).data)
+        return self._fresh_response(maintenance)
 
     @action(detail=True, methods=("post",))
     @transaction.atomic
@@ -245,7 +263,7 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
             maintenance=maintenance, previous_status=previous, new_status=Maintenance.Status.FINISHED,
             changed_by=request.user, reason=maintenance.final_observations,
         )
-        return Response(self.get_serializer(maintenance).data)
+        return self._fresh_response(maintenance)
 
     @action(detail=True, methods=("post",))
     @transaction.atomic
@@ -260,7 +278,7 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
         MaintenanceReschedule.objects.create(maintenance=maintenance, previous_date=maintenance.scheduled_date, new_date=new_date, reason=serializer.validated_data["reason"], changed_by=request.user)
         maintenance.scheduled_date = new_date
         maintenance.save(update_fields=("scheduled_date",))
-        return Response(self.get_serializer(maintenance).data)
+        return self._fresh_response(maintenance)
 
     @action(detail=True, methods=("put",))
     @transaction.atomic
@@ -271,7 +289,7 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         MaintenanceAssignment.objects.filter(maintenance=maintenance, active=True).update(active=False)
         MaintenanceAssignment.objects.bulk_create([MaintenanceAssignment(maintenance=maintenance, user=user, assigned_by=request.user) for user in serializer.validated_data["responsible_ids"]])
-        return Response(self.get_serializer(maintenance).data)
+        return self._fresh_response(maintenance)
 
     @action(detail=False, methods=("get",), url_path=r"equipment/(?P<equipment_id>[^/.]+)/history")
     def equipment_history(self, request, equipment_id=None):

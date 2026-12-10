@@ -1,7 +1,7 @@
 // Componentes y estilos compartidos (mismo estilo del mockup de Figma: amarillo #F5B800, gris #2B2B2B).
 import { useEffect, useState } from "react";
 
-export type IconName = "plus" | "search" | "x" | "check" | "users" | "shield" | "equipment" | "clipboard" | "lock" | "key" | "edit" | "up" | "down" | "trash" | "warning" | "arrow" | "info" | "logout" | "menu" | "wrench" | "calendar" | "history" | "home" | "user" | "bell";
+export type IconName = "plus" | "search" | "x" | "check" | "users" | "shield" | "equipment" | "clipboard" | "lock" | "key" | "edit" | "up" | "down" | "trash" | "warning" | "arrow" | "info" | "logout" | "menu" | "wrench" | "calendar" | "history" | "home" | "user" | "bell" | "chart" | "download" | "camera";
 const paths: Record<IconName, JSX.Element> = {
   plus: <path d="M12 5v14M5 12h14" />,
   search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
@@ -29,6 +29,9 @@ const paths: Record<IconName, JSX.Element> = {
   home: <><path d="m3 11 9-8 9 8" /><path d="M5 10v10h14V10M10 20v-6h4v6" /></>,
   user: <><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></>,
   bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
+  chart: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
+  download: <path d="M12 3v12M7 10l5 5 5-5M5 21h14" />,
+  camera: <><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" /><circle cx="12" cy="13.5" r="3.5" /></>,
 };
 export function Icon({ name, size = 20, className = "" }: { name: IconName; size?: number; className?: string }) {
   return <svg aria-hidden="true" className={className} fill="none" height={size} width={size} viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{paths[name]}</svg>;
@@ -92,13 +95,13 @@ export function erroresDeFormulario(e: unknown, camposDelFormulario: string[]): 
 }
 
 /** Muestra una contraseña temporal para que el administrador la copie y se la entregue al usuario. */
-export function ClaveTemporal({ usuario, clave, onClose }: { usuario: string; clave: string; onClose: () => void }) {
+export function ClaveTemporal({ usuario, documento, clave, onClose }: { usuario: string; documento?: string; clave: string; onClose: () => void }) {
   const [copiada, setCopiada] = useState(false);
   const copiar = () => navigator.clipboard?.writeText(clave).then(() => setCopiada(true)).catch(() => undefined);
   return <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40"><div role="dialog" aria-modal="true" className="w-[calc(100%-2rem)] max-w-[420px] rounded-2xl bg-white p-6 shadow-2xl">
     <span className="grid size-12 place-items-center rounded-xl bg-[#F5B800]/15 text-[#8A6500]"><Icon name="key" /></span>
     <h2 className="mt-4 text-xl font-black">Contraseña temporal</h2>
-    <p className="mt-2 text-sm leading-relaxed text-slate-500">Entrégale esta contraseña a <strong className="text-slate-800">{usuario}</strong>. Deberá cambiarla al ingresar. No se volverá a mostrar.</p>
+    <p className="mt-2 text-sm leading-relaxed text-slate-500">Entrégale esta contraseña a <strong className="text-slate-800">{usuario}</strong>. {documento ? <>Ingresará con su número de documento <strong className="text-slate-800">{documento}</strong> y esta contraseña, y </> : "Deberá "}{documento ? "deberá" : ""} cambiarla al ingresar. No se volverá a mostrar.</p>
     <div className="mt-4 flex items-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-3"><code className="min-w-0 flex-1 select-all break-all text-lg font-black tracking-wider">{clave}</code><button onClick={copiar} className="h-10 shrink-0 rounded-lg px-3 text-xs font-black text-[#8A6500] hover:bg-[#F5B800]/15">{copiada ? "Copiada" : "Copiar"}</button></div>
     <button className={`${btnPrimary} mt-6 w-full`} onClick={onClose}>Listo</button>
   </div></div>;

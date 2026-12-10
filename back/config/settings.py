@@ -100,6 +100,15 @@ TIME_ZONE = "America/Bogota"
 USE_I18N = True
 USE_TZ = True
 STATIC_URL = "static/"
+
+# Archivos subidos (evidencias y documentos). Sin MEDIA_ROOT, Django los guardaba
+# en la carpeta desde donde se ejecutaba el servidor y no había URL para abrirlos.
+MEDIA_URL = "/media/"
+MEDIA_ROOT = Path(env("DJANGO_MEDIA_ROOT", default=str(BASE_DIR / "media")))
+# Las evidencias (fotos y PDF de inspecciones, novedades, incidentes y mantenimientos)
+# se publican en /media/evidence/. Los documentos asociados NO se publican: solo se
+# entregan por sus endpoints protegidos de /api/suite/documents/.
+SERVE_EVIDENCE_FILES = env.bool("DJANGO_SERVE_EVIDENCE_FILES", default=True)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {

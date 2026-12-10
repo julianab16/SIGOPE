@@ -44,7 +44,7 @@ export default function ConsultaRegistrosSST({ usuario }: { usuario: string }) {
   const [seleccion, setSeleccion] = useState<Seleccion | null>(null);
   const [reporte, setReporte] = useState(false);
 
-  useEffect(() => { consultasSST.opciones().then(setOpciones).catch(() => undefined); }, []);
+  useEffect(() => { consultasSST.opciones().then(setOpciones).catch((e) => setError(textoError(e))); }, []);
   useEffect(() => {
     setError("");
     const fallar = (e: unknown) => setError(textoError(e));

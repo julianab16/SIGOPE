@@ -108,6 +108,19 @@ export function urlApi(path: string) {
   return API_URL ? new URL(path, `${API_URL}/`).toString() : path;
 }
 
+/** Fetches a published evidence file without an Authorization header or CORS preflight. */
+export async function obtenerArchivo(url: string): Promise<Blob> {
+  const destino = urlApi(url);
+  let response: Response;
+  try {
+    response = await fetch(destino);
+  } catch {
+    throw new ApiError(0, { detail: ["No se pudo acceder al archivo adjunto."] });
+  }
+  if (!response.ok) throw new ApiError(response.status, { detail: [`El servidor no pudo entregar el archivo adjunto (HTTP ${response.status}).`] });
+  return response.blob();
+}
+
 // ---------------------------------------------------------------------------
 // Formato del backend
 // ---------------------------------------------------------------------------

@@ -105,7 +105,13 @@ export type Api = {
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "");
 export const usaDatosDePrueba = !API_URL;
 export function urlApi(path: string) {
-  return API_URL ? new URL(path, `${API_URL}/`).toString() : path;
+  if (!API_URL) return path;
+  const base = new URL(`${API_URL}/`);
+  const url = new URL(path, base);
+  if (base.protocol === "https:" && url.protocol === "http:" && url.hostname === base.hostname && url.port === base.port) {
+    url.protocol = "https:";
+  }
+  return url.toString();
 }
 
 /** Fetches a published evidence file without an Authorization header or CORS preflight. */

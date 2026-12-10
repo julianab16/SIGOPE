@@ -162,7 +162,7 @@ type EvidenciaApi = {
 function urlEvidencia(ruta: string): string {
   if (!ruta || /^(data|blob):/i.test(ruta)) return ruta;
   if (/^https?:\/\//i.test(ruta)) {
-    const url = new URL(ruta);
+    const url = new URL(urlApi(ruta));
     if (url.pathname.startsWith("/evidence/")) url.pathname = `/media${url.pathname}`;
     return url.toString();
   }

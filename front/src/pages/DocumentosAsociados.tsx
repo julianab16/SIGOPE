@@ -157,7 +157,7 @@ export default function DocumentosAsociados() {
 
   return <section>
     <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-      <div><p className="text-xs font-black uppercase tracking-wider text-[#8A6500]">HU-29</p><h2 className="mt-1 text-2xl font-black">Documentos asociados</h2><p className="mt-1 text-sm text-slate-500">Consulta los documentos de equipos y operarios, sus vencimientos y versiones.</p></div>
+      <div><h2 className="text-2xl font-black">Documentos asociados</h2><p className="mt-1 text-sm text-slate-500">Consulta los documentos de equipos y operarios, sus vencimientos y versiones.</p></div>
       <button className={btnPrimary} onClick={() => { setError(""); setDraft(draftVacio()); setModalNuevo(true); }}><Icon name="plus" size={18} />Cargar documento</button>
     </div>
     {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-4 text-sm font-bold text-red-700">{error}</p>}

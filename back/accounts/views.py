@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import Count
 from django.utils import timezone
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import generics, serializers, status, viewsets
@@ -12,7 +13,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from .models import AuthSession, Module, Role, User
-from .permissions import HasModulePermission
+from .permissions import HasModulePermission, IsAdministrator
 from .serializers import (
     ChangePasswordSerializer,
     LoginSerializer,
@@ -160,3 +161,50 @@ class LogoutView(APIView):
             except TokenError:
                 pass  # Ya vencido o inválido: no hay nada que invalidar.
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class PlatformSummaryView(APIView):
+    """Admin-only summary of active users, equipment and monthly inspections."""
+
+    permission_classes = (IsAdministrator,)
+
+    def get(self, request):
+        today = timezone.localdate()
+        month_start = today.replace(day=1)
+        if month_start.month == 12:
+            next_month = month_start.replace(year=month_start.year + 1, month=1)
+        else:
+            next_month = month_start.replace(month=month_start.month + 1)
+
+        active_counts = dict(
+            User.objects.filter(is_active=True)
+            .values("role")
+            .annotate(total=Count("pk"))
+            .values_list("role", "total")
+        )
+        active_users_by_role = [
+            {
+                "role": role.code,
+                "label": role.name,
+                "total": active_counts.pop(role.code, 0),
+            }
+            for role in Role.objects.all().order_by("name", "code")
+        ]
+        active_users_by_role.extend(
+            {"role": code, "label": code, "total": total}
+            for code, total in sorted(active_counts.items())
+        )
+
+        from operations_suite.indicators import (
+            count_inspections_between,
+            equipment_counts_by_status,
+        )
+
+        response = Response({
+            "generated_at": timezone.now(),
+            "active_users_by_role": active_users_by_role,
+            "equipment_by_status": equipment_counts_by_status(),
+            "inspections_this_month": count_inspections_between(month_start, next_month),
+        })
+        response["Cache-Control"] = "no-store, max-age=0"
+        return response

@@ -14,7 +14,24 @@ const STATUS_LABEL: Record<string, string> = {
   en_mantenimiento: "En mantenimiento",
   no_usable: "Fuera de servicio",
   con_falla_critica: "Con falla crítica",
+  // Estados de novedades e incidentes (mismos nombres que el backend).
+  repostado: "Reportado",
+  reported: "Reportado",
+  in_review: "En revisión",
+  in_progress: "En atención",
+  resolved: "Resuelto",
+  closed: "Cerrado",
+  // Estados de mantenimiento.
+  programado: "Programado",
+  en_ejecucion: "En ejecución",
+  finalizado: "Finalizado",
+  cancelado: "Cancelado",
 };
+// En las novedades el backend llama "Atendido" al estado resuelto.
+const STATUS_LABEL_NOVEDAD: Record<string, string> = { resolved: "Atendido" };
+const SEVERIDAD_LABEL: Record<string, string> = { leve: "Leve", media: "Media", grave: "Grave" };
+/** Nombre legible de una severidad; las del catálogo que no se conocen se muestran con mayúscula inicial. */
+const nombreSeveridad = (codigo?: string) => codigo ? SEVERIDAD_LABEL[codigo] ?? codigo.charAt(0).toUpperCase() + codigo.slice(1).replace(/_/g, " ") : "";
 const FECHA = (value: string) => new Date(value).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" });
 
 export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestionar?: boolean } = {}) {
@@ -27,6 +44,8 @@ export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestion
   const [tipoEquipo, setTipoEquipo] = useState("");
   const [estadoEquipo, setEstadoEquipo] = useState("");
   const [seleccionado, setSeleccionado] = useState<SSTReport | null>(null);
+  // HU-28 CA3: mantenimiento en curso de un equipo, en solo lectura.
+  const [mantenimientoVisto, setMantenimientoVisto] = useState<SSTEquipmentStatus | null>(null);
   const [tracking, setTracking] = useState<SSTTracking | null>(null);
   const [responsables, setResponsables] = useState<{ id: number; name: string; role: string }[]>([]);
   const [nota, setNota] = useState("");
@@ -188,14 +207,14 @@ export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestion
   };
 
   const nombreTipo = (code: string) => tiposNovedad.find((tipo) => tipo.code === code)?.name ?? code;
-  const nombreEstado = (status: string) => STATUS_LABEL[status] ?? status;
+  const nombreEstado = (status: string, tipo?: SSTReport["recordType"]) =>
+    (tipo === "news" ? STATUS_LABEL_NOVEDAD[status] : undefined) ?? STATUS_LABEL[status] ?? status;
 
   if (cargando && !reportes.length && tab === "Reportes") return <Cargando />;
 
   return <section>
     <div className="mb-6">
-      <p className="text-xs font-black uppercase tracking-wider text-[#8A6500]">HU-27 · HU-28 · HU-33</p>
-      <h2 className="mt-1 text-2xl font-black">Seguimiento y seguridad</h2>
+      <h2 className="text-2xl font-black">Seguimiento y seguridad</h2>
       <p className="mt-1 text-sm text-slate-500">Gestiona reportes SST, consulta el estado de los equipos y atiende alertas críticas.</p>
     </div>
     <div className="mb-5"><Tabs tabs={TABS} value={tab} onChange={(value) => { setTab(value); setError(""); setMensaje(""); location.hash = `sst?tab=${encodeURIComponent(value)}`; }} /></div>
@@ -209,10 +228,10 @@ export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestion
           <thead className="border-b border-slate-200 bg-slate-50"><tr>{["Fecha", "Reporte", "Equipo", "Reportado por", "Estado", ""].map((heading) => <th key={heading} className="px-4 py-3 text-left text-xs font-black uppercase tracking-wider text-slate-400">{heading}</th>)}</tr></thead>
           <tbody className="divide-y divide-slate-100">{reportes.map((reporte) => <tr key={`${reporte.recordType}-${reporte.id}`}>
             <td className="px-4 py-4 text-sm text-slate-600">{FECHA(reporte.reportedAt)}</td>
-            <td className="px-4 py-4"><p className="font-black">{reporte.recordType === "news" ? nombreTipo(reporte.title) : `${reporte.title} · ${reporte.severity ?? ""}`}</p><p className="mt-1 max-w-xs truncate text-xs text-slate-500">{reporte.description}</p></td>
+            <td className="px-4 py-4"><p className="font-black">{reporte.recordType === "news" ? nombreTipo(reporte.title) : `${reporte.title} · ${nombreSeveridad(reporte.severity)}`}</p><p className="mt-1 max-w-xs truncate text-xs text-slate-500">{reporte.description}</p></td>
             <td className="px-4 py-4"><p className="text-sm font-bold">{reporte.equipmentCode}</p><p className="text-xs text-slate-500">{reporte.equipmentType}</p></td>
             <td className="px-4 py-4 text-sm">{reporte.reporter || "—"}</td>
-            <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-extrabold text-slate-600">{nombreEstado(reporte.status)}</span></td>
+            <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-extrabold text-slate-600">{nombreEstado(reporte.status, reporte.recordType)}</span></td>
             <td className="px-4 py-4"><button className="rounded-lg bg-[#F5B800]/20 px-3 py-2 text-xs font-black text-[#765800] hover:bg-[#F5B800]/35" onClick={() => void abrirDetalle(reporte)}>Ver seguimiento</button></td>
           </tr>)}</tbody>
         </table></div>
@@ -232,10 +251,24 @@ export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestion
             <td className="px-4 py-4 text-sm">{equipo.equipment_type_name}</td>
             <td className="px-4 py-4"><span className={`rounded-full px-3 py-1 text-xs font-extrabold ${equipo.has_critical_failure ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600"}`}>{equipo.status_display}</span></td>
             <td className="px-4 py-4 text-sm">{equipo.last_inspection ? <><p className="font-bold">{equipo.last_inspection.global_result_display}</p><p className="text-xs text-slate-500">{FECHA(equipo.last_inspection.performed_at)} · {equipo.last_inspection.performed_by}</p></> : "Sin inspecciones"}</td>
-            <td className="px-4 py-4 text-sm">{equipo.active_maintenance ? <><p className="font-bold">{equipo.active_maintenance.maintenance_type_display} · {nombreEstado(equipo.active_maintenance.status)}</p><p className="text-xs text-slate-500">{equipo.active_maintenance.scheduled_date} · Prioridad {equipo.active_maintenance.priority}</p></> : "Ninguno"}</td>
+            <td className="px-4 py-4 text-sm">{equipo.active_maintenance ? <button onClick={() => setMantenimientoVisto(equipo)} className="text-left hover:underline"><p className="font-bold text-[#8A6500]">{equipo.active_maintenance.maintenance_type_display} · {nombreEstado(equipo.active_maintenance.status)}</p><p className="text-xs text-slate-500">{equipo.active_maintenance.scheduled_date} · Prioridad {equipo.active_maintenance.priority}</p></button> : "Ninguno"}</td>
           </tr>)}</tbody>
         </table></div></div>}
     </div>}
+
+    {mantenimientoVisto?.active_maintenance && <Drawer title={`Mantenimiento #${mantenimientoVisto.active_maintenance.id}`} subtitle={`${mantenimientoVisto.identifier} · ${mantenimientoVisto.equipment_type_name}`} onClose={() => setMantenimientoVisto(null)} footer={<button className={`${btnGhost} w-full`} onClick={() => setMantenimientoVisto(null)}>Cerrar</button>}>
+      <p className="rounded-xl bg-slate-100 p-3 text-sm font-semibold text-slate-600">Solo lectura. La gestión del mantenimiento la hace el jefe de taller.</p>
+      <dl className="grid grid-cols-2 gap-4">
+        {[
+          ["Tipo", mantenimientoVisto.active_maintenance.maintenance_type_display],
+          ["Estado", nombreEstado(mantenimientoVisto.active_maintenance.status)],
+          ["Fecha programada", mantenimientoVisto.active_maintenance.scheduled_date],
+          ["Prioridad", mantenimientoVisto.active_maintenance.priority.charAt(0).toUpperCase() + mantenimientoVisto.active_maintenance.priority.slice(1)],
+          ["Equipo", `${mantenimientoVisto.identifier}${mantenimientoVisto.model ? ` · ${mantenimientoVisto.model}` : ""}`],
+          ["Estado del equipo", mantenimientoVisto.status_display],
+        ].map(([etiqueta, valor]) => <div key={etiqueta}><dt className="text-xs font-black uppercase tracking-wider text-slate-400">{etiqueta}</dt><dd className="mt-1 text-sm font-bold">{valor}</dd></div>)}
+      </dl>
+    </Drawer>}
 
     {seleccionado && <Drawer title={`Seguimiento · ${seleccionado.equipmentCode}`} subtitle={`${seleccionado.recordType === "news" ? nombreTipo(seleccionado.title) : "Incidente"} · ${FECHA(seleccionado.reportedAt)}`} onClose={() => { setSeleccionado(null); setTracking(null); setError(""); setMensaje(""); }} footer={<button className={`${btnGhost} w-full`} onClick={() => { setSeleccionado(null); setTracking(null); setError(""); setMensaje(""); }}>Cerrar</button>}>
       {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-bold text-red-700">{error}</p>}

@@ -397,6 +397,126 @@ usuario autenticado se guarda como `performed_by` y la versión como
 `checklist_version`. Administrador, Jefe de Taller, SST y los roles con
 "Solo ver" en Inspecciones ven todas; los demás, solo las suyas.
 
+#### Inspección asistida por voz (HU-15)
+
+La lectura y el dictado se realizan en el navegador; el backend no recibe ni
+almacena audio. Para presentar los ítems en orden, consulta
+`GET /api/catalog/checklists/{identifier}/`; la respuesta incluye secciones,
+texto, identificador y clasificación crítica de cada ítem.
+
+Envía las respuestas mediante el mismo `POST /api/inspections/records/` que usa
+la inspección estándar. El texto dictado y corregido se envía en `notes`:
+
+```json
+{
+  "equipment": "CAM-01",
+  "checklist": "CHK-CAMIONETAS",
+  "responses": [
+    {"item": "ITEM-01", "result": "does_not_comply", "notes": "Fuga en la manguera"}
+  ]
+}
+```
+
+Para revisar antes de finalizar, usa el flujo existente de check-in: crea una
+inspección `in_progress` ligada al check-in, consulta
+`GET /api/inspections/records/{id}/` para recuperar las respuestas y luego
+cierra el check-in. El cierre cambia la inspección a `completed` y dispara las
+alertas críticas existentes. La inspección `in_progress` también debe contener
+una respuesta para cada ítem, conforme a la validación actual.
+
+Si el operario desea registrar una novedad, usa el endpoint existente
+`POST /api/news/` con el equipo, tipo activo y descripción; puede enviarse
+`source_inspection` si la inspección contiene al menos un ítem `does_not_comply`.
+El texto editado se conserva en la respuesta del ítem y la novedad queda
+vinculada a la inspección. La ausencia de APIs de voz en el navegador se
+gestiona en el frontend usando el mismo flujo estándar de guardado.
+
+### Consulta documental por equipo u operario (HU-30)
+
+Estas rutas requieren permiso de lectura en el módulo `documents`:
+
+| Método y ruta | Uso |
+| --- | --- |
+| `GET /api/suite/documents/grouped/?equipo={identificador}` | Consulta los documentos del equipo, agrupados por categoría. |
+| `GET /api/suite/documents/grouped/?operario={id_o_cédula}` | Consulta los documentos del operario, agrupados por categoría. |
+| `GET /api/suite/documents/{id}/view/` | Visualiza el archivo de la versión vigente. |
+| `GET /api/suite/documents/{id}/download/` | Descarga el archivo de la versión vigente. |
+| `GET /api/suite/documents/{id}/versions/{versión}/view/` | Visualiza una versión específica. |
+| `GET /api/suite/documents/{id}/versions/{versión}/download/` | Descarga una versión específica. |
+
+La respuesta documental informa `Vigente` o `Vencido` según la fecha local del
+proyecto; `validity_status` es `null` cuando el documento no tiene vencimiento.
+Los enlaces de archivo usan las rutas protegidas de la API.
+
+### Requisitos documentales pendientes (HU-31)
+
+No hay categorías obligatorias predeterminadas. Un usuario con permiso de
+gestión en `documents` configura las categorías aplicables en
+`/api/suite/document-requirements/`, indicando `entity_type` (`equipment` o
+`operator`), la categoría y el tipo de equipo o rol correspondiente. Así se
+evitan reglas obligatorias no definidas por el negocio.
+
+`GET /api/suite/documents/pending/` compara esa configuración con los
+documentos actuales. Acepta `equipo`, `operario` (ID o cédula), `entity_type`,
+`categoria`, `motivo` (`missing` o `expired`) y `search`; los filtros se pueden
+combinar. La respuesta incluye `count`, `missing_count`, `expired_count`,
+`requirements_configured` y `results`. Un documento sin fecha de vencimiento
+se considera existente y no vencido. La consulta se recalcula en cada petición,
+por lo que una carga vigente satisface el requisito de inmediato.
+
+### Tablero de indicadores (HU-34)
+
+`GET /api/suite/dashboard/` entrega en una sola respuesta `generated_at` e
+`indicators`: inspecciones de hoy, novedades abiertas, incidentes agrupados por
+severidad, equipos por estado, mantenimientos programados y en ejecución, y
+alertas activas. Los conteos se calculan directamente sobre los modelos
+operativos; el endpoint responde con `Cache-Control: no-store, max-age=0` para
+que cada consulta lea los valores actuales. El cliente puede consultar con la
+frecuencia requerida por S-09.
+
+Acceden administradores, SST con permiso SST y roles de solo lectura. Los
+indicadores se limitan además a los módulos que el rol puede consultar:
+inspecciones, incidentes, reportes, mantenimientos y SST.
+
+### Estadísticas SST y taller, y exportación SST (HU-35 a HU-37)
+
+`GET /api/suite/statistics/sst/` entrega totales y agrupaciones por mes,
+equipo, lista/tipo, estado y resultado de inspección; novedades por tipo y
+estado; e incidentes por severidad y estado. `GET
+/api/suite/statistics/maintenance/` agrupa mantenimientos por tipo, estado y
+mes, lista los diez equipos con más mantenimientos y más fallas, y calcula el
+tiempo promedio de las órdenes finalizadas. Las fallas se cuentan desde
+novedades de tipo `mechanical_failure`. La duración va desde el primer cambio
+a “en ejecución” hasta `finished_at`; si falta ese historial, usa `created_at`.
+
+Ambas rutas aceptan `fecha_desde` y `fecha_hasta` en `YYYY-MM-DD`, más `equipo`
+(el código del equipo, por ejemplo `EXC-001`). Estadísticas SST aceptan
+adicionalmente `tipo` para filtrar novedades y `severidad` para incidentes.
+SST requiere permiso de lectura en el módulo SST; mantenimiento requiere
+permiso de lectura en mantenimiento. Se respetan las reglas de visibilidad de
+registros existentes.
+
+`GET /api/suite/sst/reports/export/?formato=xlsx|pdf` genera el reporte de
+inspecciones, novedades e incidentes con los filtros de fecha, equipo,
+`tipo_registro` (`inspection`, `news` o `incident`), `tipo`, `estado` y
+`severidad`. El archivo incorpora fecha, usuario, filtros y cantidad de filas.
+La respuesta se genera en la petición y no se conserva en disco.
+
+```bash
+curl "$BASE/api/suite/statistics/sst/?fecha_desde=2026-01-01&fecha_hasta=2026-12-31&equipo=EXC-001" -H "$AUTH"
+curl "$BASE/api/suite/statistics/maintenance/?fecha_desde=2026-01-01&fecha_hasta=2026-12-31" -H "$AUTH"
+curl -OJ "$BASE/api/suite/sst/reports/export/?formato=xlsx&fecha_desde=2026-01-01&fecha_hasta=2026-12-31" -H "$AUTH"
+curl -OJ "$BASE/api/suite/sst/reports/export/?formato=pdf&tipo_registro=incident&severidad=grave" -H "$AUTH"
+```
+
+### Resumen de uso de la plataforma (HU-08)
+
+`GET /api/accounts/platform-summary/` es exclusivo para administradores y
+devuelve `active_users_by_role`, `equipment_by_status` e
+`inspections_this_month`. Los roles definidos sin usuarios activos y los
+estados definidos sin equipos se incluyen con total cero. El período de
+inspecciones es el mes calendario actual según la zona horaria del proyecto.
+
 ### Documentación interactiva
 
 - OpenAPI JSON: `GET /api/schema/`
@@ -592,7 +712,13 @@ curl "$BASE/api/inspections/evidence/15/" -H "$AUTH"
 | `GET`, `PATCH`, `DELETE` | `/api/maintenance/activities/{id}/` | Consulta o modifica/elimina actividad mientras el mantenimiento esté abierto. |
 | `GET`, `POST` | `/api/maintenance/materials/` | Consulta o registra materiales; al crear requiere `maintenance`, `description` y `quantity` positiva. |
 | `GET`, `PATCH`, `DELETE` | `/api/maintenance/materials/{id}/` | Consulta o modifica/elimina material mientras el mantenimiento esté abierto. |
+| `GET` | `/api/maintenance/reports/` | Genera un reporte JSON. Filtros: equipo, tipo, estado, fechas, responsable y búsqueda. |
+| `GET` | `/api/maintenance/reports/export/` | Descarga CSV (por defecto) o JSON con `formato=csv|json`. |
 | `POST` | `/api/evidence/` | Evidencias reutilizan el módulo compartido; usar `record_type: "maintenance"` y `record_id` del mantenimiento. Se conservan límites existentes (JPG/JPEG/PNG/PDF, 5 MB, máximo 5 archivos). |
+
+El [manual del jefe de taller](../docs/manual-jefe-taller-reportes-mantenimiento.md)
+describe los pasos, filtros, ejemplos, recomendaciones y preguntas frecuentes
+para consultar y exportar reportes.
 
 ```bash
 curl -X POST "$BASE/api/maintenance/" -H "$AUTH" \

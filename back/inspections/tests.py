@@ -8,6 +8,7 @@ from rest_framework.test import APITestCase
 
 from accounts.models import Module, Role, User, permissions_with
 from operations_suite.models import CriticalAlert
+from operational_reports.models import News
 from catalog.models import (
     ChecklistItem,
     ChecklistItemOrder,
@@ -192,6 +193,120 @@ class InspectionApiTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.data["global_result"], Inspection.GlobalResult.CRITICAL_FAILURE)
         self.assertTrue(response.data["es_critica"])
+
+    def test_hu15_assisted_inspection_uses_ordered_items_notes_news_and_existing_alerts(self):
+        second_item = ChecklistItem.objects.create(
+            identifier="ITEM-02",
+            name="Check tires",
+            category=self.category,
+        )
+        ChecklistItemOrder.objects.create(
+            checklist=self.checklist, item=second_item, position=2
+        )
+        checklist_data = self.client.get(
+            f"/api/catalog/checklists/{self.checklist.pk}/"
+        )
+        self.assertEqual(checklist_data.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            checklist_data.data["sections"][0]["items"][0]["identifier"],
+            self.item.identifier,
+        )
+        self.assertEqual(checklist_data.data["sections"][0]["items"][0]["text"], self.item.name)
+
+        noncritical = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "responses": [
+                    {
+                        "item": self.item.identifier,
+                        "result": InspectionResponse.Result.DOES_NOT_COMPLY,
+                        "notes": "Observación dictada y corregida por el operario.",
+                    },
+                    {"item": second_item.identifier, "result": InspectionResponse.Result.COMPLIES},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(noncritical.status_code, status.HTTP_201_CREATED)
+        noncritical_responses = {row["item"]: row for row in noncritical.data["responses"]}
+        self.assertEqual(noncritical_responses[self.item.identifier]["position"], 1)
+        self.assertEqual(noncritical_responses[second_item.identifier]["position"], 2)
+        self.assertEqual(
+            noncritical_responses[self.item.identifier]["notes"],
+            "Observación dictada y corregida por el operario.",
+        )
+
+        linked_news = self.client.post(
+            "/api/news/",
+            {
+                "equipment": self.equipment.identifier,
+                "tipo": News.Type.DAMAGE,
+                "description": "Manguera con fuga observada durante la inspección.",
+                "source_inspection": noncritical.data["id"],
+            },
+            format="json",
+        )
+        self.assertEqual(linked_news.status_code, status.HTTP_201_CREATED, linked_news.data)
+        self.assertEqual(linked_news.data["source_inspection"], noncritical.data["id"])
+        self.assertEqual(News.objects.get(pk=linked_news.data["id"]).reported_by, self.operator)
+
+        self.item.is_critical = True
+        self.item.save(update_fields=["is_critical"])
+        checkin_id = self.start_checkin()
+        pending = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "checkin": checkin_id,
+                "status": Inspection.Status.IN_PROGRESS,
+                "responses": [
+                    {
+                        "item": self.item.identifier,
+                        "result": InspectionResponse.Result.DOES_NOT_COMPLY,
+                        "notes": "Falla crítica dictada por voz y editada.",
+                    },
+                    {"item": second_item.identifier, "result": InspectionResponse.Result.COMPLIES},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(pending.status_code, status.HTTP_201_CREATED, pending.data)
+        self.assertEqual(CriticalAlert.objects.count(), 0)
+
+        summary = self.client.get(f"/api/inspections/records/{pending.data['id']}/")
+        self.assertEqual(summary.status_code, status.HTTP_200_OK)
+        self.assertEqual(summary.data["status"], Inspection.Status.IN_PROGRESS)
+        summary_responses = {row["item"]: row for row in summary.data["responses"]}
+        self.assertEqual(summary_responses[self.item.identifier]["position"], 1)
+        self.assertEqual(summary_responses[self.item.identifier]["notes"], "Falla crítica dictada por voz y editada.")
+
+        closed = self.client.post(
+            f"/api/inspections/checkins/{checkin_id}/close/",
+            {"hour_meter_end": "100"},
+            format="json",
+        )
+        self.assertEqual(closed.status_code, status.HTTP_200_OK)
+        self.assertEqual(closed.data["inspection"]["status"], Inspection.Status.COMPLETED)
+        self.assertEqual(CriticalAlert.objects.filter(inspection_id=pending.data["id"]).count(), 1)
+
+        supervisor = User.objects.create_user(
+            username="inspection-supervisor",
+            password="Supervisor-password-123",
+            document="30000020",
+            full_name="Inspection Supervisor",
+            role=User.Role.JEFE_TALLER,
+        )
+        self.client.force_authenticate(supervisor)
+        denied_write = self.create_inspection()
+        self.assertEqual(denied_write.status_code, status.HTTP_403_FORBIDDEN)
+        self.client.force_authenticate(None)
+        self.assertEqual(
+            self.client.get("/api/inspections/records/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
 
     def test_noncritical_or_compliant_answers_set_global_completed(self):
         response = self.create_inspection(result="does_not_comply")

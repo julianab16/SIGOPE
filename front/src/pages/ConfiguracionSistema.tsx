@@ -152,7 +152,7 @@ export default function ConfiguracionSistema() {
 
   return <section>
     <div className="mb-6">
-      <p className="text-xs font-black uppercase tracking-wider text-[#8A6500]">Administración · HU-07</p>
+      <p className="text-xs font-black uppercase tracking-wider text-[#8A6500]">Administración</p>
       <h2 className="mt-1 text-2xl font-black">Configuración del sistema</h2>
       <p className="mt-1 text-sm text-slate-500">Gestiona las reglas generales y los catálogos que usan los formularios de reporte.</p>
     </div>

@@ -1,6 +1,6 @@
 // HU-16: consultar novedades y fallas reportadas · HU-17: evaluarlas o descartarlas.
 import { useEffect, useState } from "react";
-import { AvisoError, ChipCritico, ChipNovedad, Dato, Encabezado, GaleriaEvidencias, Opciones, TIPO_NOVEDAD, Vacio, fechaHora, irA, useParametrosHash } from "../../components/taller/comunes";
+import { AvisoError, ChipCritico, ChipNovedad, Dato, Encabezado, GaleriaEvidencias, Opciones, nombreTipoNovedad, Vacio, fechaHora, irA, useParametrosHash } from "../../components/taller/comunes";
 import { Cargando, Drawer, Field, Icon, Tabs, Toast, btnGhost, btnPrimary, card, input, td, textoError, th, type Aviso } from "../../components/ui";
 import { taller } from "../../services/taller";
 import { ESTADOS_NOVEDAD, TIPOS_MANTENIMIENTO, type Equipo, type FiltrosNovedades, type NovedadTaller, type TipoMantenimiento } from "../../types";
@@ -8,7 +8,7 @@ import type { PropsVistaTaller } from "./PanelTaller";
 
 export default function NovedadesTaller({ puedeGestionar }: PropsVistaTaller) {
   const params = useParametrosHash();
-  const [filtros, setFiltros] = useState<FiltrosNovedades>(() => ({ estado: (params.get("estado") as FiltrosNovedades["estado"]) ?? "", equipo: "", desde: "", hasta: "" }));
+  const [filtros, setFiltros] = useState<FiltrosNovedades>(() => ({ estado: (params.get("estado") as FiltrosNovedades["estado"]) ?? "", equipo: params.get("equipo") ?? "", desde: "", hasta: "" }));
   const [soloCriticas, setSoloCriticas] = useState(false);
   const [novedades, setNovedades] = useState<NovedadTaller[] | null>(null);
   const [equipos, setEquipos] = useState<Equipo[]>([]);
@@ -41,7 +41,6 @@ export default function NovedadesTaller({ puedeGestionar }: PropsVistaTaller) {
       <label className="block"><span className="mb-1 block text-xs font-black uppercase tracking-wider text-slate-400">Hasta</span><input type="date" value={filtros.hasta} onChange={(e) => cambiar({ hasta: e.target.value })} className={`${input} w-full border-slate-200`} /></label>
       <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-1">
         <button aria-pressed={soloCriticas} onClick={() => setSoloCriticas(!soloCriticas)} className={`${btnGhost} flex-1 ${soloCriticas ? "!border-red-400 !bg-red-50 !text-red-700" : ""}`}><Icon name="warning" size={17} />Críticas</button>
-        {hayFiltros && <button onClick={() => { setFiltros({ equipo: "", estado: "", desde: "", hasta: "" }); setSoloCriticas(false); }} className={btnGhost} aria-label="Limpiar filtros"><Icon name="x" size={17} /></button>}
       </div>
     </section>
     {error && <div className="mb-4"><AvisoError texto={error} /></div>}
@@ -52,14 +51,14 @@ export default function NovedadesTaller({ puedeGestionar }: PropsVistaTaller) {
         <thead className="border-b border-slate-200 bg-slate-50"><tr><th className={th}>Equipo</th><th className={th}>Descripción</th><th className={th}>Reportada</th><th className={th}>Operario</th><th className={th}>Estado</th></tr></thead>
         <tbody>{visibles.map((n) => <tr key={n.id} onClick={() => abrir(n.id)} className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-[#F5B800]/5">
           <td className={td}><span className="block font-black">{n.equipo}</span><span className="text-xs text-slate-400">{n.tipoEquipo}</span></td>
-          <td className={`${td} max-w-md`}><span className="flex flex-wrap items-center gap-2 text-xs font-black text-slate-500">{TIPO_NOVEDAD[n.tipo]}{n.itemCritico && <ChipCritico />}</span><span className="mt-1 block truncate">{n.descripcion}</span></td>
+          <td className={`${td} max-w-md`}><span className="flex flex-wrap items-center gap-2 text-xs font-black text-slate-500">{nombreTipoNovedad(n)}{n.itemCritico && <ChipCritico />}</span><span className="mt-1 block truncate">{n.descripcion}</span></td>
           <td className={`${td} whitespace-nowrap text-slate-500`}>{fechaHora(n.reportadoEn)}</td>
           <td className={td}>{n.reportadoPor}</td>
           <td className={td}><ChipNovedad estado={n.estado} /></td>
         </tr>)}</tbody>
       </table></div>
       <ul className="space-y-3 md:hidden">{visibles.map((n) => <li key={n.id}><button onClick={() => abrir(n.id)} className={`${card} block w-full p-4 text-left`}>
-        <div className="flex items-start justify-between gap-3"><span><span className="block text-lg font-black">{n.equipo}</span><span className="text-xs font-bold text-slate-400">{TIPO_NOVEDAD[n.tipo]}</span></span><ChipNovedad estado={n.estado} /></div>
+        <div className="flex items-start justify-between gap-3"><span><span className="block text-lg font-black">{n.equipo}</span><span className="text-xs font-bold text-slate-400">{nombreTipoNovedad(n)}</span></span><ChipNovedad estado={n.estado} /></div>
         {n.itemCritico && <div className="mt-2"><ChipCritico /></div>}
         <p className="mt-2 text-sm text-slate-600">{n.descripcion}</p>
         <p className="mt-2 text-xs text-slate-400">{n.reportadoPor} · {fechaHora(n.reportadoEn)}</p>
@@ -94,18 +93,18 @@ function DetalleNovedad({ id, puedeGestionar, onClose, onCambio }: { id: number;
     setGuardando(true);
     try {
       const x = modo === "Evaluar" ? await taller.novedades.evaluar(n.id, { tipoMantenimiento: tipo as TipoMantenimiento, descripcion }) : await taller.novedades.descartar(n.id, justificacion);
-      setN(x); onCambio(x, modo === "Evaluar" ? "Novedad evaluada." : "Novedad descartada.");
+      setN(x); onCambio(x, modo === "Descartar" ? "Novedad descartada." : x.mantenimientoId !== null ? `Novedad evaluada. Quedó asociada al mantenimiento #${x.mantenimientoId}.` : "Novedad evaluada.");
     } catch (e) { setError(textoError(e)); }
     finally { setGuardando(false); }
   };
 
   const pie = !n ? <button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button>
-    : evaluable ? <><button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button><button disabled={guardando} className={`${btnPrimary} flex-1 ${modo === "Descartar" ? "!bg-red-600 !text-white" : ""}`} onClick={() => void guardar()}>{guardando ? "Guardando…" : modo === "Evaluar" ? "Guardar evaluación" : "Descartar novedad"}</button></>
+    : evaluable ? <><button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button><button disabled={guardando} className={`${btnPrimary} flex-1 ${modo === "Descartar" ? "!bg-red-600 !text-white" : ""}`} onClick={() => void guardar()}>{guardando ? "Guardando…" : modo === "Evaluar" ? "Evaluar y programar" : "Descartar novedad"}</button></>
     : programable ? <><button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button><button className={`${btnPrimary} flex-1`} onClick={() => irA("mantenimientos", { nuevo: 1, novedad: n.id, equipo: n.equipo })}><Icon name="wrench" size={18} />Programar mantenimiento</button></>
     : n.mantenimientoId !== null ? <><button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button><button className={`${btnPrimary} flex-1`} onClick={() => irA("mantenimientos", { id: n.mantenimientoId! })}>Ver mantenimiento #{n.mantenimientoId}</button></>
     : <button className={`${btnGhost} flex-1`} onClick={onClose}>Cerrar</button>;
 
-  return <Drawer title={n ? `Novedad #${n.id} · ${n.equipo}` : "Novedad"} subtitle={n ? `${TIPO_NOVEDAD[n.tipo]} · ${n.tipoEquipo}` : undefined} onClose={onClose} footer={pie}>
+  return <Drawer title={n ? `Novedad #${n.id} · ${n.equipo}` : "Novedad"} subtitle={n ? `${nombreTipoNovedad(n)} · ${n.tipoEquipo}` : undefined} onClose={onClose} footer={pie}>
     {!n ? (error ? <AvisoError texto={error} /> : <Cargando />) : <>
       <div className="flex flex-wrap items-center gap-2"><ChipNovedad estado={n.estado} />{n.itemCritico && <ChipCritico />}</div>
       {n.itemCritico && <p className="rounded-xl bg-red-50 p-3 text-sm text-red-800">Se originó por un ítem crítico de la inspección: <strong>{n.itemCritico}</strong>.</p>}

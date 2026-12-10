@@ -22,7 +22,10 @@ SUPERVISOR_ROLES = (User.Role.ADMINISTRADOR, User.Role.JEFE_TALLER, User.Role.SS
 class InspectionViewSet(viewsets.ModelViewSet):
     queryset = Inspection.objects.select_related(
         "equipment", "checklist", "performed_by"
-    ).prefetch_related("responses__item__category")
+    ).prefetch_related(
+        "responses__item__category",
+        "checklist__checklistitemorder_set",
+    )
     serializer_class = InspectionSerializer
     permission_classes = (HasAnyReadModulePermission,)
     module = Module.INSPECTIONS

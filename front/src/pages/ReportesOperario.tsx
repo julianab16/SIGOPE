@@ -40,6 +40,7 @@ export default function ReportesOperario() {
   const [error, setError] = useState("");
   const [erroresCampos, setErroresCampos] = useState<Record<string, string>>({});
   const referenciasCampos = useRef<Record<string, HTMLElement | null>>({});
+  const enviandoRef = useRef(false);
   const [evidenceKey, setEvidenceKey] = useState(0);
 
   useEffect(() => {
@@ -99,6 +100,7 @@ export default function ReportesOperario() {
 
   const guardar = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (enviandoRef.current) return;
     const erroresLocales: Record<string, string> = {};
     if (!equipo) erroresLocales.equipo = "Selecciona el equipo relacionado.";
     if (!descripcion.trim()) erroresLocales.descripcion = "Escribe la descripción del reporte.";
@@ -110,6 +112,7 @@ export default function ReportesOperario() {
       return;
     }
 
+    enviandoRef.current = true;
     setGuardando(true);
     setError("");
     setErroresCampos({});
@@ -142,6 +145,7 @@ export default function ReportesOperario() {
       setError(primero ? resto ?? "Corrige el campo indicado e inténtalo de nuevo." : resto ?? textoError(err));
       if (primero) enfocarCampo(primero);
     } finally {
+      enviandoRef.current = false;
       setGuardando(false);
     }
   };

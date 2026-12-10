@@ -68,8 +68,8 @@ export default function App() {
           setErrorParametros("");
         }
       })
-      .catch((error) => {
-        if (vigente) setErrorParametros(`No se pudo leer la política de sesión del servidor; se conserva el valor local de ${MINUTOS_INACTIVIDAD_DEFAULT} minutos. ${error instanceof Error ? error.message : ""}`);
+      .catch(() => {
+        if (vigente) setErrorParametros(`No se pudo consultar la configuración de la sesión. Se usará el cierre por inactividad de ${MINUTOS_INACTIVIDAD_DEFAULT} minutos.`);
       });
     return () => { vigente = false; };
   }, [sesion?.token]);

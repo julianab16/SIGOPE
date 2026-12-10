@@ -105,7 +105,26 @@ export type Api = {
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "");
 export const usaDatosDePrueba = !API_URL;
 export function urlApi(path: string) {
-  return API_URL ? new URL(path, `${API_URL}/`).toString() : path;
+  if (!API_URL) return path;
+  const base = new URL(`${API_URL}/`);
+  const url = new URL(path, base);
+  if (base.protocol === "https:" && url.protocol === "http:" && url.hostname === base.hostname && url.port === base.port) {
+    url.protocol = "https:";
+  }
+  return url.toString();
+}
+
+/** Fetches a published evidence file without an Authorization header or CORS preflight. */
+export async function obtenerArchivo(url: string): Promise<Blob> {
+  const destino = urlApi(url);
+  let response: Response;
+  try {
+    response = await fetch(destino);
+  } catch {
+    throw new ApiError(0, { detail: ["No se pudo acceder al archivo adjunto."] });
+  }
+  if (!response.ok) throw new ApiError(response.status, { detail: [`El servidor no pudo entregar el archivo adjunto (HTTP ${response.status}).`] });
+  return response.blob();
 }
 
 // ---------------------------------------------------------------------------
@@ -283,7 +302,7 @@ export function solicitarApi<T>(
   campos: Campos = {},
 ): Promise<T> {
   if (!API_URL) {
-    return Promise.reject(new ApiError(0, { detail: ["El backend no está configurado."] }));
+    return Promise.reject(new ApiError(0, { detail: ["Esta sección no está disponible en este momento."] }));
   }
   return http<T>(metodo, ruta, cuerpo, campos);
 }

@@ -63,6 +63,15 @@ async function comprimirImagen(archivo: File, maxBytes: number, formatos: string
   }
 }
 
+/** Las fotos de la cámara llegan como "image.jpg": se nombran con la fecha y hora de la toma. */
+function nombrarFoto(archivo: File) {
+  const d = new Date(archivo.lastModified || Date.now());
+  const dos = (n: number) => String(n).padStart(2, "0");
+  const marca = `${d.getFullYear()}${dos(d.getMonth() + 1)}${dos(d.getDate())}-${dos(d.getHours())}${dos(d.getMinutes())}${dos(d.getSeconds())}`;
+  const extension = archivo.type === "image/png" ? "png" : archivo.type === "image/jpeg" ? "jpg" : (archivo.name.split(".").pop() || "jpg").toLowerCase();
+  return new File([archivo], `foto-${marca}.${extension}`, { type: archivo.type, lastModified: archivo.lastModified });
+}
+
 export default function CargaEvidencias({
   tipo,
   idRegistro,
@@ -92,6 +101,10 @@ export default function CargaEvidencias({
   const [formatos, setFormatos] = useState(DEFAULT_FORMATS);
   const [configCargada, setConfigCargada] = useState(usaDatosDePrueba);
   const cargaAutomatica = useRef<number | null>(null);
+  // La cámara se ofrece en dispositivos táctiles (celulares y tablets); en un computador el
+  // navegador abriría el explorador de archivos igual que "Seleccionar archivos".
+  const conCamara = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+  const permiteFotos = formatos.some((f) => ["jpg", "jpeg", "png"].includes(f.toLowerCase()));
 
   useEffect(() => {
     if (usaDatosDePrueba) return;
@@ -102,10 +115,10 @@ export default function CargaEvidencias({
     }).catch((e) => setError(`No se pudo cargar la configuración de evidencias: ${textoError(e)}`));
   }, []);
 
-  const seleccionar = async (seleccionados: FileList | null) => {
+  const seleccionar = async (seleccionados: FileList | null, desdeCamara = false) => {
     if (!seleccionados?.length) return;
     setError("");
-    const nuevos = Array.from(seleccionados);
+    const nuevos = Array.from(seleccionados).map((archivo) => desdeCamara ? nombrarFoto(archivo) : archivo);
     if (existentes + archivos.length + subidos.length + nuevos.length > MAX_ARCHIVOS) {
       setError("Puedes adjuntar hasta 5 archivos por registro.");
       return;
@@ -150,10 +163,17 @@ export default function CargaEvidencias({
     <h3 className="font-black">Evidencias (opcional)</h3>
     <p className="mt-1 text-sm text-slate-500">Hasta 5 archivos {formatos.map((formato) => formato.toUpperCase()).join(", ")}, máximo {Math.floor(maxBytes / (1024 * 1024))} MB cada uno.</p>
     {idRegistro === undefined && <p className="mt-1 text-xs font-semibold text-slate-500">Se adjuntarán al guardar el reporte. Puedes continuar sin archivos.</p>}
-    <label className="mt-4 flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:border-[#F5B800]">
-      <Icon name="plus" size={18} />{configCargada ? "Seleccionar archivos" : "Cargando reglas de evidencia..."}
-      <input className="sr-only" type="file" disabled={subiendo || !configCargada} accept={formatos.map((formato) => `.${formato}`).join(",")} multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
-    </label>
+    <div className={`mt-4 grid gap-2 ${conCamara ? "grid-cols-2" : ""}`}>
+      {/* Tomar foto: en celulares y tablets abre directamente la cámara trasera. */}
+      {conCamara && <label className={`flex min-h-12 items-center justify-center gap-2 whitespace-nowrap rounded-xl border-2 border-[#F5B800] bg-[#F5B800]/15 px-3 text-sm font-black text-[#2B2B2B] ${subiendo || !configCargada || !permiteFotos ? "pointer-events-none opacity-50" : "cursor-pointer hover:bg-[#F5B800]/25"}`}>
+        <Icon name="camera" size={18} />Tomar foto
+        <input className="sr-only" type="file" accept="image/*" capture="environment" disabled={subiendo || !configCargada || !permiteFotos} onChange={(e) => { void seleccionar(e.target.files, true); e.currentTarget.value = ""; }} />
+      </label>}
+      <label className="flex min-h-12 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl border-2 border-dashed border-slate-300 bg-white px-3 text-sm font-bold text-slate-600 hover:border-[#F5B800]">
+        <Icon name="plus" size={18} />{configCargada ? (conCamara ? "Galería" : "Seleccionar archivos") : "Cargando reglas de evidencia..."}
+        <input className="sr-only" type="file" disabled={subiendo || !configCargada} accept={formatos.map((formato) => `.${formato}`).join(",")} multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
+      </label>
+    </div>
     {archivos.length > 0 && <ul className="mt-3 space-y-2">{archivos.map((f) => <li key={`${f.name}-${f.lastModified}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm"><span className="min-w-0 truncate font-semibold">{f.name}</span><button type="button" disabled={subiendo} aria-label={`Quitar ${f.name}`} onClick={() => setArchivos(archivos.filter((x) => x !== f))} className="text-slate-400 hover:text-red-600 disabled:opacity-50"><Icon name="x" size={17} /></button></li>)}</ul>}
     {archivos.length > 0 && idRegistro !== undefined && <button type="button" disabled={subiendo} onClick={() => void subir()} className={`${btnPrimary} mt-3 w-full`}>{subiendo ? "Subiendo..." : "Subir evidencias"}</button>}
     {!ocultarSubidos && subidos.length > 0 && <ul className="mt-3 space-y-2">{subidos.map((e) => <li key={e.id} className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><Icon name="check" size={17} /><a href={e.url} target="_blank" rel="noreferrer" className="truncate underline">{e.nombre}</a></li>)}</ul>}

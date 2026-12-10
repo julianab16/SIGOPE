@@ -3,6 +3,8 @@ import { Icon, Marca, type IconName } from "../components/ui";
 import NotificationBell from "../components/NotificationBell";
 import AlertasCriticas from "./AlertasCriticas";
 import DocumentosAsociados from "./DocumentosAsociados";
+import ConsultaRegistrosSST from "./sst/ConsultaRegistrosSST";
+import EstadisticasSST from "./sst/EstadisticasSST";
 import SeguimientoSST from "./SeguimientoSST";
 import type { Sesion } from "../types";
 
@@ -14,6 +16,8 @@ export default function PanelSST({ sesion, onSalir }: Props) {
   const puedeGestionarSST = sesion.esAdmin || sesion.permisos["Seguimiento SST"] === "Ver y gestionar";
   const vistas: View[] = [
     { id: "sst", title: "Seguimiento SST", icon: "shield", component: () => <SeguimientoSST puedeGestionar={puedeGestionarSST} /> },
+    { id: "consultas", title: "Inspecciones y reportes", icon: "search", component: () => <ConsultaRegistrosSST usuario={sesion.nombre} /> },
+    { id: "estadisticas", title: "Estadísticas", icon: "chart", component: EstadisticasSST },
     { id: "alertas", title: "Alertas críticas", icon: "warning", component: AlertasCriticas },
     ...(puedeConsultarDocumentos ? [{ id: "documentos", title: "Documentos", icon: "clipboard" as const, component: DocumentosAsociados }] : []),
   ];

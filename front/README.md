@@ -25,8 +25,8 @@ npm run dev
 
 Se abre en `http://localhost:5173`.
 
-- Con `VITE_API_URL=http://localhost:8000` (valor de `.env.example`) usa el **backend real** (ver `../back/README.md`). Para administrar, entra con el superusuario creado con `createsuperuser` (usuario o cédula); para operar, usa un usuario activo con los permisos del módulo correspondientes.
-- Con `VITE_API_URL` **vacía** funciona con **datos de prueba** en memoria (los tipos, equipos y listas del Excel del cliente). Para entrar como administrador usa `pgomez`; para probar el flujo de operario usa `crodriguez`; para el panel del Jefe de Taller usa `amosquera`. Los tres usan la contraseña `Sigope2025`. Los cambios se pierden al recargar la página.
+- Con `VITE_API_URL=http://localhost:8000` (valor de `.env.example`) usa el **backend real** (ver `../back/README.md`). Se inicia sesión con el **número de documento** y la contraseña. Para administrar, entra con el documento del superusuario creado con `createsuperuser`; para operar, usa un usuario activo con los permisos del módulo correspondientes.
+- Con `VITE_API_URL` **vacía** funciona con **datos de prueba** en memoria (los tipos, equipos y listas del Excel del cliente). Se entra con el número de documento: administrador `66851230` (Patricia Gómez); operario `16742859` (Carlos Rodríguez); Jefe de Taller `1130644871` (Andrés Mosquera); SST `31987456` (Laura Martínez). Todos usan la contraseña `Sigope2025`. Los cambios se pierden al recargar la página.
 
 ## Estructura
 
@@ -83,7 +83,7 @@ Todas las rutas van bajo `{VITE_API_URL}/api`. Las peticiones envían `Authoriza
 
 | Acción | Método y ruta |
 |---|---|
-| Iniciar sesión (usuario o cédula) | `POST /auth/login/` |
+| Iniciar sesión (número de documento; el backend también acepta el usuario) | `POST /auth/login/` |
 | Renovar token | `POST /auth/refresh/` |
 | Cerrar sesión | `POST /accounts/logout/` |
 | Cambiar la contraseña temporal | `POST /accounts/me/change-password/` |
@@ -121,12 +121,13 @@ Pensado para el celular y para personas poco acostumbradas a la tecnología (bot
 - Cada ítem de inspección requiere una respuesta: **Cumple**, **No cumple** o **No aplica**. Se pueden añadir observaciones por ítem y una observación general; el resultado crítico se muestra según la respuesta del backend.
 - Registra novedades con los tipos definidos por la API e incidentes con fecha/hora del evento y severidad. La etiqueta **Moderado** se envía como `media`.
 - Al registrar una novedad o un incidente, se pueden seleccionar evidencias opcionales en el mismo formulario; se suben al guardar el reporte. También se pueden adjuntar hasta cinco archivos JPG/JPEG, PNG o PDF, de máximo 5 MB cada uno, a inspecciones. Las imágenes grandes se comprimen en el navegador; los PDF que superen el límite se rechazan. La respuesta permite abrir las evidencias subidas.
+- En celulares y tablets, las evidencias también se pueden capturar con **«Tomar foto»**, que abre directamente la cámara trasera; la foto se nombra con la fecha y hora de la toma y sigue las mismas reglas de formato, tamaño y cantidad.
 
 ### Reglas que valida el backend
 
 El front también las valida, pero la fuente de verdad es el backend:
 
-- No se repite el **documento** de un usuario. El **usuario** para iniciar sesión no se escribe: el backend lo genera con la inicial del nombre, la cédula y la inicial del último apellido (Carlos Rodríguez, 16742859 → `c16742859r`). Solo cambia si se edita el nombre o la cédula.
+- No se repite el **documento** de un usuario: es el dato con el que se inicia sesión. El backend sigue generando un **usuario** interno (inicial del nombre, cédula e inicial del último apellido, p. ej. `c16742859r`), que se conserva en la base pero ya no se muestra como acceso.
 - El **código** de un equipo no se escribe: se elige el tipo y un número de 1 a 999 y el backend lo arma con las 3 primeras letras del tipo (`CAR-020`). El código y el tipo no se pueden cambiar después; la placa no se repite.
 - Las **listas de inspección** no se escriben ítem por ítem. Con "+ Agregar sección" se elige una de las secciones que hay en la base (Aire, Balde, Batería…); al abrirla aparecen todos sus ítems como opciones y se marcan los que se revisan. Si falta una sección o un ítem, se crea desde la misma pantalla y queda disponible para todas las listas.
 - Los usuarios tienen **licencias** (B1, C1, C2) y cada tipo de equipo puede exigir una; el operario solo puede hacer check-in en equipos cuya licencia tenga.

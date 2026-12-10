@@ -8,6 +8,7 @@ import type { Sesion } from "../../types";
 import AlertasCriticas from "../AlertasCriticas";
 import DocumentosAsociados from "../DocumentosAsociados";
 import SeguimientoSST from "../SeguimientoSST";
+import EstadisticasTaller from "./EstadisticasTaller";
 import HistorialEquipos from "./HistorialEquipos";
 import InicioTaller from "./InicioTaller";
 import MantenimientosTaller from "./MantenimientosTaller";
@@ -38,6 +39,7 @@ export default function PanelTaller({
     { id: "novedades", titulo: "Novedades y fallas", icono: "warning", componente: NovedadesTaller },
     { id: "mantenimientos", titulo: "Mantenimientos", icono: "wrench", componente: MantenimientosTaller },
     { id: "historial", titulo: "Historial de equipos", icono: "history", componente: HistorialEquipos },
+    { id: "estadisticas", titulo: "Estadísticas", icono: "chart", componente: EstadisticasTaller },
     { id: "alertas", titulo: "Alertas críticas", icono: "shield", componente: alertasTaller },
     ...(puedeConsultarSST ? [{ id: "sst", titulo: "Seguimiento SST", icono: "shield" as const, componente: seguimientoTaller }] : []),
     ...(puedeConsultarDocumentos ? [{ id: "documentos", titulo: "Documentos", icono: "clipboard" as const, componente: documentosTaller }] : []),

@@ -107,16 +107,42 @@ export function Dialogo({ titulo, descripcion, onClose, children, footer }: { ti
 /** Mensaje de error dentro de un formulario o bloque. */
 export const AvisoError = ({ texto }: { texto: string }) => texto ? <p role="alert" className="flex items-start gap-2 rounded-xl bg-red-50 p-3 text-sm font-bold text-red-700"><Icon name="warning" size={17} className="mt-0.5 shrink-0" />{texto}</p> : null;
 
+/** Aviso que ocupa el lugar de una imagen cuyo archivo el servidor no entrega. */
+export function ArchivoNoDisponible({ compacto = false }: { compacto?: boolean }) {
+  return <span className="grid aspect-[4/3] w-full place-items-center bg-slate-100 px-2 text-center text-slate-400">
+    <span><Icon name="warning" size={compacto ? 22 : 32} className="mx-auto" /><span className="mt-1 block text-[11px] font-black text-slate-500">Archivo no disponible</span></span>
+  </span>;
+}
+
+/**
+ * Miniatura de una imagen de evidencia. Si el archivo no se puede cargar (por ejemplo,
+ * porque no está en el servidor que se consulta), avisa en lugar de mostrar una imagen rota.
+ */
+export function ImagenEvidencia({ url, nombre, className = "aspect-[4/3] w-full object-cover", onFallo }: { url: string; nombre: string; className?: string; onFallo?: () => void }) {
+  const [fallo, setFallo] = useState(false);
+  useEffect(() => setFallo(false), [url]);
+  return fallo ? <ArchivoNoDisponible /> : <img src={url} alt={nombre} className={className} onError={() => { setFallo(true); onFallo?.(); }} />;
+}
+
 /** Miniaturas de las evidencias (imágenes) o enlace (PDF). */
 export function GaleriaEvidencias({ evidencias }: { evidencias: Evidencia[] }) {
   if (!evidencias.length) return <p className="text-sm text-slate-500">Sin evidencias adjuntas.</p>;
-  return <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">{evidencias.map((e) => {
-    const pdf = e.nombre.toLowerCase().endsWith(".pdf");
-    return <li key={e.id}><a href={e.url} target="_blank" rel="noreferrer" className="group block overflow-hidden rounded-xl border border-slate-200 bg-slate-50 hover:border-[#F5B800]">
-      {pdf ? <span className="grid aspect-[4/3] place-items-center text-slate-400"><Icon name="clipboard" size={32} /></span> : <img src={e.url} alt={e.nombre} className="aspect-[4/3] w-full object-cover" />}
-      <span className="block truncate px-2 py-1.5 text-xs font-bold text-slate-600 group-hover:text-[#8A6500]">{e.nombre}</span>
-    </a><span className="mt-1 block truncate text-[11px] text-slate-400">{e.subidoPor} · {fechaHora(e.subidoEn)}</span></li>;
-  })}</ul>;
+  return <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">{evidencias.map((e) => <MiniaturaEvidencia key={e.id} e={e} />)}</ul>;
+}
+
+function MiniaturaEvidencia({ e }: { e: Evidencia }) {
+  const [disponible, setDisponible] = useState(true);
+  const pdf = e.nombre.toLowerCase().endsWith(".pdf");
+  const contenido = <>
+    {pdf ? <span className="grid aspect-[4/3] place-items-center text-slate-400"><Icon name="clipboard" size={32} /></span> : <ImagenEvidencia url={e.url} nombre={e.nombre} onFallo={() => setDisponible(false)} />}
+    <span className="block truncate px-2 py-1.5 text-xs font-bold text-slate-600 group-hover:text-[#8A6500]">{e.nombre}</span>
+  </>;
+  const marco = "group block overflow-hidden rounded-xl border border-slate-200 bg-slate-50";
+  return <li>
+    {/* Si el archivo no está disponible no se ofrece un enlace que lleve a un error. */}
+    {disponible ? <a href={e.url} target="_blank" rel="noreferrer" className={`${marco} hover:border-[#F5B800]`}>{contenido}</a> : <div className={marco} title="El servidor no tiene este archivo">{contenido}</div>}
+    <span className="mt-1 block truncate text-[11px] text-slate-400">{e.subidoPor} · {fechaHora(e.subidoEn)}</span>
+  </li>;
 }
 
 /** Dato con etiqueta para las fichas de detalle. */

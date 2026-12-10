@@ -91,7 +91,11 @@ export default function CargaEvidencias({
   const [maxBytes, setMaxBytes] = useState(DEFAULT_MAX_MB * 1024 * 1024);
   const [formatos, setFormatos] = useState(DEFAULT_FORMATS);
   const [configCargada, setConfigCargada] = useState(usaDatosDePrueba);
+  const [camaraAbierta, setCamaraAbierta] = useState(false);
+  const [capturando, setCapturando] = useState(false);
   const cargaAutomatica = useRef<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     if (usaDatosDePrueba) return;
@@ -102,23 +106,108 @@ export default function CargaEvidencias({
     }).catch((e) => setError(`No se pudo cargar la configuración de evidencias: ${textoError(e)}`));
   }, []);
 
-  const seleccionar = async (seleccionados: FileList | null) => {
-    if (!seleccionados?.length) return;
+  useEffect(() => {
+    if (camaraAbierta && videoRef.current && streamRef.current) {
+      videoRef.current.srcObject = streamRef.current;
+    }
+  }, [camaraAbierta]);
+
+  useEffect(() => () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+  }, []);
+
+  const agregarArchivos = async (nuevos: File[]) => {
+    if (!nuevos.length) return false;
     setError("");
-    const nuevos = Array.from(seleccionados);
     if (existentes + archivos.length + subidos.length + nuevos.length > MAX_ARCHIVOS) {
       setError("Puedes adjuntar hasta 5 archivos por registro.");
-      return;
+      return false;
     }
-    const procesados: File[] = [];
     try {
+      const procesados: File[] = [];
       for (const archivo of nuevos) {
         if (!formatoPermitido(archivo, formatos)) throw new Error(`Solo se permiten archivos ${formatos.map((formato) => formato.toUpperCase()).join(", ")}.`);
         procesados.push(await comprimirImagen(archivo, maxBytes, formatos));
       }
       setArchivos((actuales) => [...actuales, ...procesados]);
+      return true;
     } catch (e) {
       setError(textoError(e));
+      return false;
+    }
+  };
+
+  const seleccionar = async (seleccionados: FileList | null) => {
+    if (!seleccionados?.length) return;
+    await agregarArchivos(Array.from(seleccionados));
+  };
+
+  const abrirCamara = async () => {
+    setError("");
+    if (!formatos.some((formato) => ["jpg", "jpeg", "png", "webp"].includes(formato))) {
+      setError("La configuración actual no permite formatos de imagen.");
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError("La cámara requiere un navegador compatible y una conexión segura (HTTPS o localhost).");
+      return;
+    }
+    try {
+      streamRef.current = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" } },
+      });
+      setCamaraAbierta(true);
+    } catch (e) {
+      const nombre = e instanceof DOMException ? e.name : "";
+      if (nombre === "NotAllowedError" || nombre === "SecurityError") {
+        setError("No se pudo acceder a la cámara. Revisa los permisos del navegador y vuelve a intentarlo.");
+      } else if (nombre === "NotFoundError" || nombre === "OverconstrainedError") {
+        setError("No se encontró una cámara disponible en este dispositivo.");
+      } else if (nombre === "NotReadableError") {
+        setError("La cámara está siendo usada por otra aplicación.");
+      } else {
+        setError(`No se pudo abrir la cámara: ${textoError(e)}`);
+      }
+    }
+  };
+
+  const cerrarCamara = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setCamaraAbierta(false);
+  };
+
+  const tomarFoto = async () => {
+    const video = videoRef.current;
+    if (!video?.videoWidth || !video.videoHeight) {
+      setError("La cámara todavía no está lista. Inténtalo de nuevo en un momento.");
+      return;
+    }
+    setCapturando(true);
+    setError("");
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const contexto = canvas.getContext("2d");
+      if (!contexto) throw new Error("No se pudo procesar la foto.");
+      contexto.drawImage(video, 0, 0);
+
+      const tipo = formatos.includes("jpg") || formatos.includes("jpeg")
+        ? "image/jpeg"
+        : formatos.includes("png")
+          ? "image/png"
+          : "image/webp";
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, tipo, 0.9));
+      if (!blob) throw new Error("No se pudo generar la foto.");
+      const extensionFoto = blob.type === "image/png" ? "png" : blob.type === "image/webp" ? "webp" : "jpg";
+      const foto = new File([blob], `evidencia-${Date.now()}.${extensionFoto}`, { type: blob.type });
+      if (await agregarArchivos([foto])) cerrarCamara();
+    } catch (e) {
+      setError(textoError(e));
+    } finally {
+      setCapturando(false);
     }
   };
 
@@ -150,10 +239,23 @@ export default function CargaEvidencias({
     <h3 className="font-black">Evidencias (opcional)</h3>
     <p className="mt-1 text-sm text-slate-500">Hasta 5 archivos {formatos.map((formato) => formato.toUpperCase()).join(", ")}, máximo {Math.floor(maxBytes / (1024 * 1024))} MB cada uno.</p>
     {idRegistro === undefined && <p className="mt-1 text-xs font-semibold text-slate-500">Se adjuntarán al guardar el reporte. Puedes continuar sin archivos.</p>}
-    <label className="mt-4 flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:border-[#F5B800]">
-      <Icon name="plus" size={18} />{configCargada ? "Seleccionar archivos" : "Cargando reglas de evidencia..."}
-      <input className="sr-only" type="file" disabled={subiendo || !configCargada} accept={formatos.map((formato) => `.${formato}`).join(",")} multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
-    </label>
+    <div className="mt-4 grid gap-2 sm:grid-cols-2">
+      <button type="button" disabled={subiendo || !configCargada} onClick={() => void abrirCamara()} className="flex min-h-12 items-center justify-center rounded-xl bg-slate-900 px-4 text-sm font-bold text-white disabled:opacity-50">Tomar foto con la cámara</button>
+      <label className="flex min-h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 bg-white px-4 text-sm font-bold text-slate-600 hover:border-[#F5B800]">
+        <Icon name="plus" size={18} />{configCargada ? "Seleccionar archivos" : "Cargando reglas de evidencia..."}
+        <input className="sr-only" type="file" disabled={subiendo || !configCargada} accept={formatos.map((formato) => `.${formato}`).join(",")} multiple onChange={(e) => { void seleccionar(e.target.files); e.currentTarget.value = ""; }} />
+      </label>
+    </div>
+    {camaraAbierta && <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/90 p-4">
+      <div role="dialog" aria-modal="true" aria-label="Tomar foto de evidencia" className="w-full max-w-xl rounded-2xl bg-white p-4 shadow-2xl">
+        <h4 className="mb-3 text-lg font-black">Tomar foto</h4>
+        <video ref={videoRef} autoPlay playsInline muted className="max-h-[65vh] w-full rounded-xl bg-black object-contain" />
+        <div className="mt-4 flex gap-3">
+          <button type="button" disabled={capturando} onClick={cerrarCamara} className="min-h-12 flex-1 rounded-xl border-2 border-slate-200 px-4 text-sm font-bold text-slate-700 disabled:opacity-50">Cancelar</button>
+          <button type="button" disabled={capturando} onClick={() => void tomarFoto()} className={`${btnPrimary} min-h-12 flex-1 justify-center disabled:opacity-50`}>{capturando ? "Procesando..." : "Usar esta foto"}</button>
+        </div>
+      </div>
+    </div>}
     {archivos.length > 0 && <ul className="mt-3 space-y-2">{archivos.map((f) => <li key={`${f.name}-${f.lastModified}`} className="flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2 text-sm"><span className="min-w-0 truncate font-semibold">{f.name}</span><button type="button" disabled={subiendo} aria-label={`Quitar ${f.name}`} onClick={() => setArchivos(archivos.filter((x) => x !== f))} className="text-slate-400 hover:text-red-600 disabled:opacity-50"><Icon name="x" size={17} /></button></li>)}</ul>}
     {archivos.length > 0 && idRegistro !== undefined && <button type="button" disabled={subiendo} onClick={() => void subir()} className={`${btnPrimary} mt-3 w-full`}>{subiendo ? "Subiendo..." : "Subir evidencias"}</button>}
     {!ocultarSubidos && subidos.length > 0 && <ul className="mt-3 space-y-2">{subidos.map((e) => <li key={e.id} className="flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800"><Icon name="check" size={17} /><a href={e.url} target="_blank" rel="noreferrer" className="truncate underline">{e.nombre}</a></li>)}</ul>}

@@ -191,6 +191,18 @@ export type CriticalAlert = {
 
 export type ActiveResponsible = { id: number; name: string; role: string };
 
+export type MaintenanceStatistics = {
+  generated_at: string;
+  filters: { date_from: string | null; date_to: string | null; equipment: string | null };
+  total: number;
+  by_period: { period: string; total: number }[];
+  by_type: { type: string; total: number }[];
+  by_status: { status: string; total: number }[];
+  most_maintenances: { equipment__identifier: string; total: number }[];
+  most_failures: { equipment__identifier: string; total: number }[];
+  average_duration: { seconds: number | null; hours: number | null; completed_count: number; basis: string };
+};
+
 type NewsApi = {
   id: number;
   equipment: string;
@@ -341,5 +353,9 @@ export const suiteApi = {
   criticalAlerts: {
     list: (status?: string) => usaDatosDePrueba ? sinBackend<CriticalAlert[]>([]) : solicitarApi<CriticalAlert[]>("GET", `/suite/critical-alerts/${queryString({ status })}`),
     active: () => usaDatosDePrueba ? sinBackend<CriticalAlert[]>([]) : solicitarApi<CriticalAlert[]>("GET", "/suite/critical-alerts/active/"),
+  },
+  statistics: {
+    maintenance: (filters: { fecha_desde?: string; fecha_hasta?: string; equipo?: string } = {}) =>
+      solicitarApi<MaintenanceStatistics>("GET", `/suite/statistics/maintenance/${queryString(filters)}`),
   },
 };

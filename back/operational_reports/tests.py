@@ -8,7 +8,11 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from accounts.models import User
-from catalog.models import Equipment, EquipmentType
+from catalog.models import (
+    ChecklistItem, ChecklistItemOrder, Equipment, EquipmentType,
+    InspectionChecklist, ItemCategory,
+)
+from inspections.models import Inspection, InspectionResponse
 from .models import Evidence, Incident, News
 
 
@@ -62,6 +66,78 @@ class OperationalReportsApiTests(APITestCase):
         self.assertEqual(missing_description.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(missing_type.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(missing_equipment.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_news_rejects_source_inspection_from_another_equipment(self):
+        category = ItemCategory.objects.create(name="Inspección")
+        item = ChecklistItem.objects.create(
+            identifier="ITEM-SOURCE-01", name="Revisar manguera", category=category,
+        )
+        checklist = InspectionChecklist.objects.create(
+            identifier="CHK-SOURCE-01", name="Lista de origen",
+        )
+        checklist.equipment_types.add(self.equipment.equipment_type)
+        ChecklistItemOrder.objects.create(checklist=checklist, item=item, position=1)
+        other_equipment = Equipment.objects.create(
+            identifier="VOL-REP-02", equipment_type=self.equipment.equipment_type,
+            model="Volqueta adicional",
+        )
+        inspection = Inspection.objects.create(
+            equipment=other_equipment, checklist=checklist,
+            checklist_version=checklist.version, performed_by=self.admin,
+        )
+        InspectionResponse.objects.create(
+            inspection=inspection, item=item,
+            result=InspectionResponse.Result.DOES_NOT_COMPLY,
+        )
+
+        response = self.client.post(
+            "/api/news/",
+            {
+                "equipment": self.equipment.pk,
+                "tipo": News.Type.DAMAGE,
+                "description": "Falla observada durante la inspección.",
+                "source_inspection": inspection.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("source_inspection", response.data["error"])
+        self.assertFalse(News.objects.exists())
+
+    def test_news_rejects_source_inspection_without_noncompliant_answers(self):
+        category = ItemCategory.objects.create(name="Inspección")
+        item = ChecklistItem.objects.create(
+            identifier="ITEM-SOURCE-02", name="Revisar luces", category=category,
+        )
+        checklist = InspectionChecklist.objects.create(
+            identifier="CHK-SOURCE-02", name="Lista sin fallas",
+        )
+        checklist.equipment_types.add(self.equipment.equipment_type)
+        ChecklistItemOrder.objects.create(checklist=checklist, item=item, position=1)
+        inspection = Inspection.objects.create(
+            equipment=self.equipment, checklist=checklist,
+            checklist_version=checklist.version, performed_by=self.admin,
+        )
+        InspectionResponse.objects.create(
+            inspection=inspection, item=item,
+            result=InspectionResponse.Result.COMPLIES,
+        )
+
+        response = self.client.post(
+            "/api/news/",
+            {
+                "equipment": self.equipment.pk,
+                "tipo": News.Type.DAMAGE,
+                "description": "Novedad sin falla asociada.",
+                "source_inspection": inspection.pk,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("source_inspection", response.data["error"])
+        self.assertFalse(News.objects.exists())
 
     def test_incident_creation_assigns_reporter_and_starts_as_reported(self):
         occurred_at = timezone.now().isoformat()

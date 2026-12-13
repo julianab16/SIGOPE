@@ -248,7 +248,6 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
 }) {
   const items = lista.secciones.flatMap((s) => s.items);
   const respondidos = items.filter((i) => borrador.respuestas[i.id]).length;
-  const [leyendo, setLeyendo] = useState(false);
   const [dictandoId, setDictandoId] = useState<string | null>(null);
   const [estadoDictado, setEstadoDictado] = useState<"solicitando" | "escuchando" | null>(null);
   const [avisoVoz, setAvisoVoz] = useState("");
@@ -263,53 +262,11 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
   };
 
   useEffect(() => () => {
-    window.speechSynthesis?.cancel();
     if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
     reconocimiento.current?.abort();
     soltarMicrofonoTemporal();
   }, []);
 
-  const detenerLectura = () => {
-    window.speechSynthesis?.cancel();
-    setLeyendo(false);
-  };
-  const leerFrases = (frases: string[]) => {
-    const sintetizador = window.speechSynthesis;
-    if (!sintetizador || typeof SpeechSynthesisUtterance === "undefined") {
-      setAvisoVoz("Este navegador no permite leer en voz alta. Puedes continuar con la inspección manual.");
-      return;
-    }
-    reconocimiento.current?.abort();
-    reconocimiento.current = null;
-    setDictandoId(null);
-    sintetizador.cancel();
-    setAvisoVoz("");
-    if (!frases.length) {
-      setLeyendo(false);
-      return;
-    }
-    setLeyendo(true);
-    frases.forEach((frase, indice) => {
-      const voz = new SpeechSynthesisUtterance(frase);
-      voz.lang = "es-CO";
-      if (indice === frases.length - 1) {
-        voz.onend = () => setLeyendo(false);
-      }
-      voz.onerror = (event) => {
-        if (event.error === "canceled" || event.error === "interrupted") return;
-        sintetizador.cancel();
-        setLeyendo(false);
-        setAvisoVoz("No se pudo completar la lectura en voz alta. Puedes continuar manualmente.");
-      };
-      sintetizador.speak(voz);
-    });
-  };
-  const leerLista = () => leerFrases(lista.secciones.flatMap((seccion) => seccion.items.map((item) =>
-    `${seccion.titulo}. ${item.critico ? "Ítem crítico. " : ""}${item.texto}`,
-  )));
-  const leerItem = (titulo: string, texto: string, critico: boolean) => {
-    leerFrases([`${titulo}. ${critico ? "Ítem crítico. " : ""}${texto}`]);
-  };
   const dictarNota = (id: string) => {
     const ventana = window as WindowWithSpeechRecognition;
     const SpeechRecognition = ventana.SpeechRecognition ?? ventana.webkitSpeechRecognition;
@@ -321,8 +278,6 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
       setAvisoVoz("El dictado requiere un sitio seguro (HTTPS o localhost) y acceso al micrófono. Puedes escribir la observación manualmente.");
       return;
     }
-    window.speechSynthesis?.cancel();
-    setLeyendo(false);
     reconocimiento.current?.abort();
     soltarMicrofonoTemporal();
     if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
@@ -445,12 +400,7 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
     </div>
     <section className={`${card} mb-5 p-4 sm:p-5`} aria-label="Inspección asistida por voz">
       <h2 className="text-lg font-black">Inspección asistida por voz</h2>
-      <p className="mt-1 text-sm font-medium text-slate-600">Escucha los ítems en orden y dicta las observaciones de los que no cumplen. Revisa y edita el texto antes de finalizar.</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {!leyendo
-          ? <button type="button" disabled={!items.length} onClick={leerLista} className={`${btnPrimary} min-h-12`}><Icon name="volume" />Leer lista en voz alta</button>
-          : <button type="button" onClick={detenerLectura} className={btnGhost}><Icon name="x" />Detener lectura</button>}
-      </div>
+      <p className="mt-1 text-sm font-medium text-slate-600">Dicta las observaciones de los ítems que no cumplen. Revisa y edita el texto reconocido antes de finalizar.</p>
       {avisoVoz && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-800">{avisoVoz}</p>}
       <p className="mt-2 text-xs font-medium text-slate-500">El micrófono solo se activa al dictar; el audio no se envía al backend ni se guarda en la inspección. El proveedor de voz puede procesarlo según el navegador.</p>
     </section>
@@ -458,7 +408,7 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
     <div className="space-y-5">{lista.secciones.map((s, si) => <section key={`${s.titulo}-${si}`} className={`${card} overflow-hidden`}>
       <h3 className="bg-slate-50 px-5 py-4 text-xl font-black">{s.titulo}</h3>
       <div className="divide-y divide-slate-100">{s.items.map((item) => { const r = borrador.respuestas[item.id]; const nota = borrador.notas[item.id] ?? ""; return <div key={item.id} id={`item-${item.id}`} className="p-5">
-        <div className="flex flex-wrap items-start gap-2"><p className="flex-1 text-lg font-bold">{item.texto}</p>{item.critico && <Status type="danger">Crítico</Status>}<button type="button" onClick={() => leerItem(s.titulo, item.texto, item.critico)} className="flex min-h-11 items-center gap-2 rounded-xl border-2 border-slate-200 bg-white px-3 text-sm font-bold text-slate-700"><Icon name="volume" size={18} />Escuchar</button></div>
+        <div className="flex flex-wrap items-start gap-2"><p className="flex-1 text-lg font-bold">{item.texto}</p>{item.critico && <Status type="danger">Crítico</Status>}</div>
         <div className="mt-3 grid grid-cols-3 gap-2">{RESPUESTAS.map((op) => <button key={op.valor} aria-pressed={r === op.valor} onClick={() => responder(item.id, op.valor)} className={`min-h-14 rounded-xl border-2 px-1 text-sm font-black sm:text-base ${r === op.valor ? op.activo : "border-slate-200 bg-white text-slate-600"}`}>{op.etiqueta}</button>)}</div>
         {r === "does_not_comply" && <div className="mt-3">
           {item.critico && <p className="mb-2 flex gap-2 rounded-lg bg-red-50 p-3 text-sm font-bold text-red-700"><Icon name="warning" size={18} className="shrink-0" />Ítem crítico: no operes el vehículo y avisa al jefe de taller.</p>}

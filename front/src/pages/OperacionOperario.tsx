@@ -2,11 +2,11 @@
 //   1. Elige el vehículo (primero ve los disponibles y el que ya tiene en uso).
 //   2. Panel del vehículo: datos, horómetro inicial y final juntos.
 //      "Revisar vehículo" registra el uso y abre la inspección.
-//   3. Inspección: Cumple / No cumple / No aplica. "No cumple" pide describir qué pasó.
+//   3. Inspección: Cumple / No cumple / No aplica. Puede leer ítems y dictar observaciones.
 //      "Finalizar inspección" la guarda en el servidor SIN enviarla.
 //   4. Al terminar la jornada, en el panel del vehículo escribe el horómetro final y, si
 //      quiere, la observación final (general_notes); "Enviar inspección" cierra el uso y la envía.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import CargaEvidencias from "../components/CargaEvidencias";
 import { Cargando, Icon, Status, btnGhost, btnPrimary, card, input, textoError } from "../components/ui";
 import { api } from "../services/api";
@@ -21,6 +21,26 @@ const RESPUESTAS: { valor: Respuesta; etiqueta: string; activo: string }[] = [
 
 type Borrador = { respuestas: Record<string, Respuesta>; notas: Record<string, string> };
 const borradorVacio = (): Borrador => ({ respuestas: {}, notas: {} });
+
+type SpeechRecognitionResultEvent = Event & {
+  resultIndex: number;
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+};
+type SpeechRecognitionLike = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+type WindowWithSpeechRecognition = Window & {
+  SpeechRecognition?: new () => SpeechRecognitionLike;
+  webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+};
 
 const hora = (valor: string) => new Date(valor).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" });
 const lectura = (texto: string) => (texto.trim() === "" ? NaN : Number(texto.replace(",", ".")));
@@ -223,11 +243,117 @@ function ElegirVehiculo({ equipos, usos, aviso, onElegir, onContinuar }: { equip
 }
 
 function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, onVolver, onFinalizar }: {
-  lista: ListaOperativa; codigo: string; borrador: Borrador; setBorrador: (b: Borrador) => void; guardando: boolean; aviso: React.ReactNode; onVolver: () => void; onFinalizar: () => void;
+  lista: ListaOperativa; codigo: string; borrador: Borrador; setBorrador: React.Dispatch<React.SetStateAction<Borrador>>; guardando: boolean; aviso: React.ReactNode; onVolver: () => void; onFinalizar: () => void;
 }) {
   const items = lista.secciones.flatMap((s) => s.items);
   const respondidos = items.filter((i) => borrador.respuestas[i.id]).length;
-  const responder = (id: string, r: Respuesta) => setBorrador({ ...borrador, respuestas: { ...borrador.respuestas, [id]: r } });
+  const [leyendo, setLeyendo] = useState(false);
+  const [dictandoId, setDictandoId] = useState<string | null>(null);
+  const [avisoVoz, setAvisoVoz] = useState("");
+  const reconocimiento = useRef<SpeechRecognitionLike | null>(null);
+  const responder = (id: string, r: Respuesta) => setBorrador((actual) => ({ ...actual, respuestas: { ...actual.respuestas, [id]: r } }));
+
+  useEffect(() => () => {
+    window.speechSynthesis?.cancel();
+    reconocimiento.current?.abort();
+  }, []);
+
+  const detenerLectura = () => {
+    window.speechSynthesis?.cancel();
+    setLeyendo(false);
+  };
+  const leerFrases = (frases: string[]) => {
+    const sintetizador = window.speechSynthesis;
+    if (!sintetizador || typeof SpeechSynthesisUtterance === "undefined") {
+      setAvisoVoz("Este navegador no permite leer en voz alta. Puedes continuar con la inspección manual.");
+      return;
+    }
+    reconocimiento.current?.abort();
+    reconocimiento.current = null;
+    setDictandoId(null);
+    sintetizador.cancel();
+    setAvisoVoz("");
+    if (!frases.length) {
+      setLeyendo(false);
+      return;
+    }
+    setLeyendo(true);
+    frases.forEach((frase, indice) => {
+      const voz = new SpeechSynthesisUtterance(frase);
+      voz.lang = "es-CO";
+      if (indice === frases.length - 1) {
+        voz.onend = () => setLeyendo(false);
+      }
+      voz.onerror = (event) => {
+        if (event.error === "canceled" || event.error === "interrupted") return;
+        sintetizador.cancel();
+        setLeyendo(false);
+        setAvisoVoz("No se pudo completar la lectura en voz alta. Puedes continuar manualmente.");
+      };
+      sintetizador.speak(voz);
+    });
+  };
+  const leerLista = () => leerFrases(lista.secciones.flatMap((seccion) => seccion.items.map((item) =>
+    `${seccion.titulo}. ${item.critico ? "Ítem crítico. " : ""}${item.texto}`,
+  )));
+  const leerItem = (titulo: string, texto: string, critico: boolean) => {
+    leerFrases([`${titulo}. ${critico ? "Ítem crítico. " : ""}${texto}`]);
+  };
+  const dictarNota = (id: string) => {
+    const ventana = window as WindowWithSpeechRecognition;
+    const SpeechRecognition = ventana.SpeechRecognition ?? ventana.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setAvisoVoz("Este navegador no permite dictar observaciones. Puedes escribirlas manualmente.");
+      return;
+    }
+    window.speechSynthesis?.cancel();
+    setLeyendo(false);
+    reconocimiento.current?.abort();
+    let nuevo: SpeechRecognitionLike;
+    try {
+      nuevo = new SpeechRecognition();
+    } catch {
+      setAvisoVoz("No se pudo iniciar el micrófono. Revisa sus permisos y vuelve a intentarlo.");
+      return;
+    }
+    nuevo.lang = "es-CO";
+    nuevo.continuous = false;
+    nuevo.interimResults = false;
+    nuevo.onresult = (event) => {
+      if (reconocimiento.current !== nuevo) return;
+      const texto = Array.from(event.results).slice(event.resultIndex).map((resultado) => resultado[0].transcript).join(" ").trim();
+      if (texto) {
+        setBorrador((actual) => {
+          const anterior = actual.notas[id]?.trim();
+          return { ...actual, notas: { ...actual.notas, [id]: anterior ? `${anterior} ${texto}` : texto } };
+        });
+      }
+    };
+    nuevo.onerror = () => {
+      if (reconocimiento.current !== nuevo) return;
+      reconocimiento.current = null;
+      setDictandoId(null);
+      setAvisoVoz("No se pudo capturar la voz. Revisa el permiso del micrófono o escribe la observación.");
+    };
+    nuevo.onend = () => {
+      if (reconocimiento.current !== nuevo) return;
+      reconocimiento.current = null;
+      setDictandoId(null);
+    };
+    reconocimiento.current = nuevo;
+    setDictandoId(id);
+    setAvisoVoz("");
+    try {
+      nuevo.start();
+    } catch {
+      reconocimiento.current = null;
+      setDictandoId(null);
+      setAvisoVoz("No se pudo iniciar el micrófono. Revisa sus permisos y vuelve a intentarlo.");
+    }
+  };
+  const detenerDictado = () => {
+    reconocimiento.current?.stop();
+  };
 
   return <div className="mx-auto max-w-3xl">
     <button onClick={onVolver} className="mb-4 flex min-h-12 items-center gap-2 rounded-xl px-2 text-base font-black text-[#8A6500] hover:bg-[#F5B800]/10"><span className="rotate-180"><Icon name="arrow" size={20} /></span>Volver al vehículo</button>
@@ -235,16 +361,28 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
       <p className="text-sm font-black uppercase tracking-wider text-[#8A6500]">Inspección de {codigo}</p>
       <div className="mt-2 flex items-center gap-3"><div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-[#F5B800] transition-all" style={{ width: `${items.length ? (respondidos / items.length) * 100 : 0}%` }} /></div><span className="shrink-0 text-base font-black">{respondidos} de {items.length}</span></div>
     </div>
+    <section className={`${card} mb-5 p-4 sm:p-5`} aria-label="Inspección asistida por voz">
+      <h2 className="text-lg font-black">Inspección asistida por voz</h2>
+      <p className="mt-1 text-sm font-medium text-slate-600">Escucha los ítems en orden y dicta las observaciones de los que no cumplen. Revisa y edita el texto antes de finalizar.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {!leyendo
+          ? <button type="button" disabled={!items.length} onClick={leerLista} className={`${btnPrimary} min-h-12`}><Icon name="volume" />Leer lista en voz alta</button>
+          : <button type="button" onClick={detenerLectura} className={btnGhost}><Icon name="x" />Detener lectura</button>}
+      </div>
+      {avisoVoz && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-800">{avisoVoz}</p>}
+      <p className="mt-2 text-xs font-medium text-slate-500">El micrófono solo se activa al dictar; el audio no se envía al backend ni se guarda en la inspección. El proveedor de voz puede procesarlo según el navegador.</p>
+    </section>
     {items.length === 0 && <p className={`${card} p-6 text-base font-semibold text-slate-500`}>La lista de este vehículo no tiene ítems. Avisa al administrador.</p>}
     <div className="space-y-5">{lista.secciones.map((s, si) => <section key={`${s.titulo}-${si}`} className={`${card} overflow-hidden`}>
       <h3 className="bg-slate-50 px-5 py-4 text-xl font-black">{s.titulo}</h3>
       <div className="divide-y divide-slate-100">{s.items.map((item) => { const r = borrador.respuestas[item.id]; const nota = borrador.notas[item.id] ?? ""; return <div key={item.id} id={`item-${item.id}`} className="p-5">
-        <div className="flex flex-wrap items-start gap-2"><p className="flex-1 text-lg font-bold">{item.texto}</p>{item.critico && <Status type="danger">Crítico</Status>}</div>
+        <div className="flex flex-wrap items-start gap-2"><p className="flex-1 text-lg font-bold">{item.texto}</p>{item.critico && <Status type="danger">Crítico</Status>}<button type="button" onClick={() => leerItem(s.titulo, item.texto, item.critico)} className="flex min-h-11 items-center gap-2 rounded-xl border-2 border-slate-200 bg-white px-3 text-sm font-bold text-slate-700"><Icon name="volume" size={18} />Escuchar</button></div>
         <div className="mt-3 grid grid-cols-3 gap-2">{RESPUESTAS.map((op) => <button key={op.valor} aria-pressed={r === op.valor} onClick={() => responder(item.id, op.valor)} className={`min-h-14 rounded-xl border-2 px-1 text-sm font-black sm:text-base ${r === op.valor ? op.activo : "border-slate-200 bg-white text-slate-600"}`}>{op.etiqueta}</button>)}</div>
         {r === "does_not_comply" && <div className="mt-3">
           {item.critico && <p className="mb-2 flex gap-2 rounded-lg bg-red-50 p-3 text-sm font-bold text-red-700"><Icon name="warning" size={18} className="shrink-0" />Ítem crítico: no operes el vehículo y avisa al jefe de taller.</p>}
           <label className="block text-base font-black text-red-700">¿Qué pasó? Describe el problema *</label>
-          <textarea value={nota} onChange={(e) => setBorrador({ ...borrador, notas: { ...borrador.notas, [item.id]: e.target.value } })} className={`${input} mt-2 min-h-24 w-full resize-y py-3 text-base ${nota.trim() ? "border-slate-200" : "border-red-300"}`} placeholder="Ej. La llanta delantera derecha está desinflada" />
+          <textarea value={nota} onChange={(e) => setBorrador((actual) => ({ ...actual, notas: { ...actual.notas, [item.id]: e.target.value } }))} className={`${input} mt-2 min-h-24 w-full resize-y py-3 text-base ${nota.trim() ? "border-slate-200" : "border-red-300"}`} placeholder="Ej. La llanta delantera derecha está desinflada" />
+          <button type="button" disabled={dictandoId !== null && dictandoId !== item.id} onClick={() => dictandoId === item.id ? detenerDictado() : dictarNota(item.id)} className={`${dictandoId === item.id ? btnPrimary : btnGhost} mt-2 min-h-12`}><Icon name={dictandoId === item.id ? "x" : "mic"} />{dictandoId === item.id ? "Detener dictado" : "Dictar observación"}</button>
         </div>}
       </div>; })}</div>
     </section>)}</div>

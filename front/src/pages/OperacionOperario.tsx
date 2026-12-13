@@ -30,6 +30,7 @@ type SpeechRecognitionLike = {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  onstart: (() => void) | null;
   onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
   onerror: ((event: Event) => void) | null;
   onend: (() => void) | null;
@@ -249,13 +250,23 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
   const respondidos = items.filter((i) => borrador.respuestas[i.id]).length;
   const [leyendo, setLeyendo] = useState(false);
   const [dictandoId, setDictandoId] = useState<string | null>(null);
+  const [estadoDictado, setEstadoDictado] = useState<"solicitando" | "escuchando" | null>(null);
   const [avisoVoz, setAvisoVoz] = useState("");
   const reconocimiento = useRef<SpeechRecognitionLike | null>(null);
+  const microfonoTemporal = useRef<MediaStream | null>(null);
+  const temporizadorDictado = useRef<number | null>(null);
   const responder = (id: string, r: Respuesta) => setBorrador((actual) => ({ ...actual, respuestas: { ...actual.respuestas, [id]: r } }));
+
+  const soltarMicrofonoTemporal = () => {
+    microfonoTemporal.current?.getTracks().forEach((pista) => pista.stop());
+    microfonoTemporal.current = null;
+  };
 
   useEffect(() => () => {
     window.speechSynthesis?.cancel();
+    if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
     reconocimiento.current?.abort();
+    soltarMicrofonoTemporal();
   }, []);
 
   const detenerLectura = () => {
@@ -306,9 +317,15 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
       setAvisoVoz("Este navegador no permite dictar observaciones. Puedes escribirlas manualmente.");
       return;
     }
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setAvisoVoz("El dictado requiere un sitio seguro (HTTPS o localhost) y acceso al micrófono. Puedes escribir la observación manualmente.");
+      return;
+    }
     window.speechSynthesis?.cancel();
     setLeyendo(false);
     reconocimiento.current?.abort();
+    soltarMicrofonoTemporal();
+    if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
     let nuevo: SpeechRecognitionLike;
     try {
       nuevo = new SpeechRecognition();
@@ -319,40 +336,105 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
     nuevo.lang = "es-CO";
     nuevo.continuous = false;
     nuevo.interimResults = false;
+    let recibioTexto = false;
+    nuevo.onstart = () => {
+      if (reconocimiento.current !== nuevo) return;
+      if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
+      temporizadorDictado.current = null;
+      soltarMicrofonoTemporal();
+      setEstadoDictado("escuchando");
+      setAvisoVoz("Micrófono activo. Habla ahora; al terminar, revisa el texto reconocido.");
+    };
     nuevo.onresult = (event) => {
       if (reconocimiento.current !== nuevo) return;
       const texto = Array.from(event.results).slice(event.resultIndex).map((resultado) => resultado[0].transcript).join(" ").trim();
       if (texto) {
+        recibioTexto = true;
         setBorrador((actual) => {
           const anterior = actual.notas[id]?.trim();
           return { ...actual, notas: { ...actual.notas, [id]: anterior ? `${anterior} ${texto}` : texto } };
         });
       }
     };
-    nuevo.onerror = () => {
+    nuevo.onerror = (evento) => {
       if (reconocimiento.current !== nuevo) return;
+      if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
+      temporizadorDictado.current = null;
+      soltarMicrofonoTemporal();
       reconocimiento.current = null;
       setDictandoId(null);
-      setAvisoVoz("No se pudo capturar la voz. Revisa el permiso del micrófono o escribe la observación.");
+      setEstadoDictado(null);
+      const codigo = (evento as Event & { error?: string }).error;
+      const mensajes: Record<string, string> = {
+        "not-allowed": "El permiso del micrófono está bloqueado. Permítelo para este sitio desde el icono junto a la dirección y vuelve a intentarlo.",
+        "service-not-allowed": "El navegador bloqueó el servicio de reconocimiento de voz. Revisa los permisos del sitio o prueba Chrome/Edge actualizado.",
+        "audio-capture": "No se encontró un micrófono disponible. Conecta o habilita uno y vuelve a intentarlo.",
+        "no-speech": "No se detectó voz. Pulsa «Dictar observación» y habla después de que aparezca «Micrófono activo».",
+        "network": "El servicio de reconocimiento de voz no está disponible. Comprueba internet y prueba de nuevo.",
+        "language-not-supported": "El navegador no admite reconocimiento en español. Puedes escribir la observación manualmente.",
+      };
+      setAvisoVoz(mensajes[codigo ?? ""] ?? "No se pudo iniciar el reconocimiento de voz. Revisa los permisos del micrófono o escribe la observación.");
     };
     nuevo.onend = () => {
       if (reconocimiento.current !== nuevo) return;
+      if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
+      temporizadorDictado.current = null;
+      soltarMicrofonoTemporal();
       reconocimiento.current = null;
       setDictandoId(null);
+      setEstadoDictado(null);
+      if (!recibioTexto) setAvisoVoz("El dictado terminó sin texto reconocido. Habla cerca del micrófono e inténtalo otra vez, o escribe la observación.");
     };
     reconocimiento.current = nuevo;
     setDictandoId(id);
-    setAvisoVoz("");
-    try {
-      nuevo.start();
-    } catch {
-      reconocimiento.current = null;
-      setDictandoId(null);
-      setAvisoVoz("No se pudo iniciar el micrófono. Revisa sus permisos y vuelve a intentarlo.");
-    }
+    setEstadoDictado("solicitando");
+    setAvisoVoz("Solicitando permiso para usar el micrófono…");
+    void (async () => {
+      try {
+        const flujo = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (reconocimiento.current !== nuevo) {
+          flujo.getTracks().forEach((pista) => pista.stop());
+          return;
+        }
+        microfonoTemporal.current = flujo;
+        setAvisoVoz("Permiso concedido. Iniciando reconocimiento de voz…");
+        temporizadorDictado.current = window.setTimeout(() => {
+          if (reconocimiento.current !== nuevo) return;
+          soltarMicrofonoTemporal();
+          reconocimiento.current = null;
+          nuevo.abort();
+          setDictandoId(null);
+          setEstadoDictado(null);
+          setAvisoVoz("El navegador no inició el reconocimiento. Revisa que el micrófono esté habilitado y prueba Chrome o Edge actualizado.");
+        }, 15000);
+        nuevo.start();
+      } catch (error) {
+        soltarMicrofonoTemporal();
+        if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
+        temporizadorDictado.current = null;
+        if (reconocimiento.current !== nuevo) return;
+        reconocimiento.current = null;
+        setDictandoId(null);
+        setEstadoDictado(null);
+        const nombre = error instanceof DOMException ? error.name : "";
+        setAvisoVoz(nombre === "NotAllowedError" || nombre === "SecurityError"
+          ? "No se concedió permiso al micrófono. Permítelo para este sitio desde el icono junto a la dirección del navegador."
+          : nombre === "NotFoundError" || nombre === "DevicesNotFoundError"
+            ? "No se encontró un micrófono. Conecta o habilita uno y vuelve a intentarlo."
+            : "No se pudo acceder al micrófono. Revisa sus permisos y que no esté siendo usado exclusivamente por otra aplicación.");
+      }
+    })();
   };
   const detenerDictado = () => {
-    reconocimiento.current?.stop();
+    if (temporizadorDictado.current !== null) window.clearTimeout(temporizadorDictado.current);
+    temporizadorDictado.current = null;
+    soltarMicrofonoTemporal();
+    const actual = reconocimiento.current;
+    reconocimiento.current = null;
+    if (estadoDictado === "solicitando") actual?.abort();
+    else actual?.stop();
+    setDictandoId(null);
+    setEstadoDictado(null);
   };
 
   return <div className="mx-auto max-w-3xl">
@@ -382,7 +464,7 @@ function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, on
           {item.critico && <p className="mb-2 flex gap-2 rounded-lg bg-red-50 p-3 text-sm font-bold text-red-700"><Icon name="warning" size={18} className="shrink-0" />Ítem crítico: no operes el vehículo y avisa al jefe de taller.</p>}
           <label className="block text-base font-black text-red-700">¿Qué pasó? Describe el problema *</label>
           <textarea value={nota} onChange={(e) => setBorrador((actual) => ({ ...actual, notas: { ...actual.notas, [item.id]: e.target.value } }))} className={`${input} mt-2 min-h-24 w-full resize-y py-3 text-base ${nota.trim() ? "border-slate-200" : "border-red-300"}`} placeholder="Ej. La llanta delantera derecha está desinflada" />
-          <button type="button" disabled={dictandoId !== null && dictandoId !== item.id} onClick={() => dictandoId === item.id ? detenerDictado() : dictarNota(item.id)} className={`${dictandoId === item.id ? btnPrimary : btnGhost} mt-2 min-h-12`}><Icon name={dictandoId === item.id ? "x" : "mic"} />{dictandoId === item.id ? "Detener dictado" : "Dictar observación"}</button>
+          <button type="button" disabled={dictandoId !== null && dictandoId !== item.id} onClick={() => dictandoId === item.id ? detenerDictado() : dictarNota(item.id)} className={`${dictandoId === item.id ? btnPrimary : btnGhost} mt-2 min-h-12`}><Icon name={dictandoId === item.id ? "x" : "mic"} />{dictandoId === item.id ? estadoDictado === "solicitando" ? "Solicitando micrófono…" : "Detener dictado" : "Dictar observación"}</button>
         </div>}
       </div>; })}</div>
     </section>)}</div>

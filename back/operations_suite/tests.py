@@ -26,6 +26,7 @@ from inspections.models import Inspection, InspectionResponse
 from .models import AssociatedDocument, CriticalAlert, NewsEvaluation, NewsTypeCatalog, Notification, SeverityCatalog, SSTTracking, SystemParameter
 
 
+@override_settings(SUPABASE_STORAGE_ENABLED=False)
 class OperationsSuiteApiTests(APITestCase):
     def setUp(self):
         media_dir = tempfile.TemporaryDirectory()

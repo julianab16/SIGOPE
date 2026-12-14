@@ -63,7 +63,7 @@ Necesita Node.js 18+.
 ```bash
 cd front
 npm install
-cp .env.example .env             # Ya trae VITE_API_URL=http://localhost:8000
+cp .env.example .env             
 npm run dev
 ```
 

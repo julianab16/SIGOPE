@@ -20,6 +20,7 @@ from catalog.models import (
 from .models import EquipmentCheckIn, Evidence, Inspection, InspectionResponse
 
 
+@override_settings(SUPABASE_STORAGE_ENABLED=False)
 class InspectionApiTests(APITestCase):
     def setUp(self):
         media_directory = tempfile.TemporaryDirectory()

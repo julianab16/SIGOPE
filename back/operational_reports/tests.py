@@ -16,6 +16,7 @@ from inspections.models import Inspection, InspectionResponse
 from .models import Evidence, Incident, News
 
 
+@override_settings(SUPABASE_STORAGE_ENABLED=False)
 class OperationalReportsApiTests(APITestCase):
     def setUp(self):
         media_directory = tempfile.TemporaryDirectory()

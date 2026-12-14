@@ -751,9 +751,13 @@ curl "$BASE/api/maintenance/equipment/CAM-01/history/?date_from=2026-01-01&maint
 | `GET` | `/api/docs/` | Abrir Swagger UI. |
 | `GET` | `/admin/` | Consola administrativa de Django. |
 
-Los archivos cargados se sirven desde `/media/` únicamente cuando
-`DJANGO_DEBUG=True`. En producción se recomienda configurar el servidor web o
-el almacenamiento de objetos para servir `MEDIA_ROOT` de forma segura.
+Las evidencias se guardan localmente en `MEDIA_ROOT` si Supabase Storage no está
+configurado. Para conservarlas fuera del sistema de archivos efímero del host,
+crea un bucket privado en Supabase Storage y configura en el backend:
+`SUPABASE_URL`, `SUPABASE_SECRET_KEY` (clave secreta de servidor) y
+`SUPABASE_BUCKET`. No expongas la clave en el frontend.
+La API devuelve URLs firmadas con una hora de vigencia para ver o descargar las
+evidencias. El almacenamiento local continúa disponible para desarrollo.
 
 Las modificaciones de equipos conservan usuario y fecha mediante el historial
 de `django-simple-history`.

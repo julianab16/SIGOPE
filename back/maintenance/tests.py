@@ -16,6 +16,7 @@ from operational_reports.models import News
 from .models import Maintenance, MaintenanceActivity, MaintenanceAssignment, MaintenanceMaterial, MaintenanceStatusHistory
 
 
+@override_settings(SUPABASE_STORAGE_ENABLED=False)
 class MaintenanceWorkflowTests(APITestCase):
     def setUp(self):
         self.user = User.objects.create_user(

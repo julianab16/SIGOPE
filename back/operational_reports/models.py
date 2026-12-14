@@ -3,6 +3,7 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from catalog.models import Equipment
+from common.storage import EvidenceStorage
 
 
 class News(models.Model):
@@ -74,6 +75,7 @@ class Evidence(models.Model):
     target = GenericForeignKey("content_type", "object_id")
     file = models.FileField(
         upload_to=evidence_upload_path,
+        storage=EvidenceStorage(),
     )
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

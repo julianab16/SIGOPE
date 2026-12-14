@@ -282,6 +282,17 @@ class MaintenanceWorkflowTests(APITestCase):
         self.assertIn({"id": self.user.pk, "name": self.user.full_name, "role": self.user.role_name}, response.data)
         self.assertNotIn(inactive.pk, [row["id"] for row in response.data])
 
+    def test_responsibles_endpoint_filters_by_role_when_requested(self):
+        manager = User.objects.create_user(
+            username="workshop-manager", password="Password-12345", document="99990004",
+            full_name="Workshop Manager", role=User.Role.JEFE_TALLER,
+        )
+
+        response = self.client.get("/api/maintenance/responsibles/?role=jefe_taller")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["id"] for row in response.data], [manager.pk])
+
     def test_assign_replaces_previous_responsibles_and_rejects_invalid_users(self):
         second_user = User.objects.create_user(
             username="second-tech", password="Password-12345", document="99990002",

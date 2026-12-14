@@ -434,6 +434,8 @@ class SSTActionSerializer(serializers.ModelSerializer):
     def validate_responsible(self, user):
         if not user.is_active:
             raise serializers.ValidationError("El responsable debe ser un usuario activo.")
+        if user.role != User.Role.JEFE_TALLER:
+            raise serializers.ValidationError("El responsable debe tener el rol Jefe de Taller.")
         return user
 
 

@@ -324,7 +324,13 @@ export const suiteApi = {
       solicitarApi<SSTTracking>("POST", `/suite/sst/reports/${type}/${id}/tracking/status/`, { status, closing_observation }),
     equipmentStatus: (filters: { tipo?: number; estado?: string } = {}) =>
       solicitarApi<SSTEquipmentStatus[]>("GET", `/suite/sst/equipments-status/${queryString(filters)}`),
-    responsibles: () => solicitarApi<ActiveResponsible[]>("GET", "/maintenance/responsibles/"),
+    responsibles: async () => {
+      const users = await solicitarApi<ActiveResponsible[]>("GET", "/maintenance/responsibles/?role=jefe_taller");
+      return users.filter(({ role }) => {
+        const roleCode = role.trim().toLowerCase();
+        return roleCode === "jefe_taller" || roleCode === "jefe de taller";
+      });
+    },
   },
   documents: {
     list: (filters: { category?: string; equipment?: string; operator?: number; search?: string } = {}) =>

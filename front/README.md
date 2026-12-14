@@ -6,12 +6,16 @@ Vistas de administración y operación de SIGOPE hechas en **React + TypeScript 
 - Usuarios y roles (usuarios, roles y permisos por módulo)
 - Equipos y tipos de equipo
 - Listas de inspección (una lista por tipo de equipo)
-- Operación del operario (equipos disponibles, check-in e inspección)
+- Operación del operario (equipos disponibles, check-in, inspección estándar y asistida por voz)
 - Registro de novedades e incidentes con evidencias
 - Acceso denegado (cuando el rol no tiene permiso)
 - Panel del Jefe de Taller (HU-16 a HU-24), con datos locales mientras se conecta al backend (ver más abajo)
 
 Todas las vistas son responsive (celular, tablet y computador).
+
+El modo de inspección asistida requiere un contexto seguro (HTTPS o `localhost`),
+lectura en voz alta y reconocimiento de voz en español en el navegador. Si alguna
+capacidad no está disponible, se informa al operario y se ofrece la inspección estándar.
 
 ## Cómo ejecutarlo
 
@@ -115,9 +119,9 @@ El detalle de cada endpoint está en `../back/README.md` y en Swagger (`http://l
 Pensado para el celular y para personas poco acostumbradas a la tecnología (botones y letras grandes, un paso por pantalla):
 
 1. **Elige el vehículo.** Lo primero que ve son los vehículos disponibles. Arriba, en **"Vehículo en uso"**, aparece el que ya empezó a revisar y no ha terminado (por ejemplo, si se salió de la aplicación). Puede filtrar por tipo o buscar por código o placa.
-2. **Panel del vehículo.** Muestra sus datos y los horómetros **inicial y final juntos**. Escribe el inicial y toca **"Revisar vehículo · Iniciar inspección"**: se registra el uso (el vehículo deja de estar disponible para otros) y se abre la lista.
+2. **Panel del vehículo.** Muestra sus datos y los horómetros **inicial y final juntos**. El horómetro inicial es opcional: puedes dejarlo vacío y tocar **"Revisar vehículo · Iniciar inspección"**; el check-in se registra sin una lectura inicial y se abre la lista.
 3. **Inspección.** Cada ítem tiene Cumple / No cumple / No aplica. Con **No cumple** debe describir qué pasó; si el ítem es crítico se le advierte que no opere el vehículo. En esos casos puede dictar la observación con el micrófono y revisar o corregir el texto reconocido antes de guardarlo. El dictado solicita permiso al micrófono y requiere un navegador compatible (por ejemplo, Chrome o Edge actualizado), internet y un origen seguro (HTTPS o `localhost`); si no está disponible, se puede completar la inspección manualmente. El audio no se envía al backend ni se guarda en la inspección; el proveedor de voz puede procesarlo según el navegador. **"Finalizar inspección"** la guarda en el servidor como **pendiente de envío**: todavía no la ven los supervisores.
-4. **Fin de la jornada.** Vuelve al panel del vehículo, escribe el **horómetro final** (igual o mayor al inicial; si no usó el vehículo, el mismo número del inicial) y, si quiere, la **observación final** (por ejemplo, que no se usó por las fallas encontradas). Toca **"Enviar inspección"**: se cierra el uso y la inspección se envía con esa observación.
+4. **Fin de la jornada.** Vuelve al panel del vehículo, escribe el **horómetro final** (igual o mayor al inicial si se registró uno; si se omitió el inicial, se valida que el final no sea negativo) y, si quiere, la **observación final** (por ejemplo, que no se usó por las fallas encontradas). Toca **"Enviar inspección"**: se cierra el uso y la inspección se envía con esa observación.
 - Cada ítem de inspección requiere una respuesta: **Cumple**, **No cumple** o **No aplica**. Se pueden añadir observaciones por ítem y una observación general; el resultado crítico se muestra según la respuesta del backend.
 - Registra novedades con los tipos definidos por la API e incidentes con fecha/hora del evento y severidad. La etiqueta **Moderado** se envía como `media`.
 - Al registrar una novedad o un incidente, se pueden seleccionar evidencias opcionales en el mismo formulario; se suben al guardar el reporte. También se pueden adjuntar hasta cinco archivos JPG/JPEG, PNG o PDF, de máximo 5 MB cada uno, a inspecciones. Las imágenes grandes se comprimen en el navegador; los PDF que superen el límite se rechazan. La respuesta permite abrir las evidencias subidas.

@@ -13,7 +13,14 @@ from accounts.permissions import HasAnyReadModulePermission, HasModulePermission
 from common.filters.operational import filter_operational_records
 
 from .models import EquipmentCheckIn, Evidence, Inspection
-from .serializers import CheckInCloseSerializer, CheckInSerializer, EvidenceSerializer, InspectionSerializer
+from .serializers import (
+    CheckInCloseSerializer,
+    CheckInSerializer,
+    EvidenceSerializer,
+    InspectionResponseSerializer,
+    InspectionResponseWriteSerializer,
+    InspectionSerializer,
+)
 
 # Roles que supervisan y por eso ven las inspecciones de todos.
 SUPERVISOR_ROLES = (User.Role.ADMINISTRADOR, User.Role.JEFE_TALLER, User.Role.SST)
@@ -52,6 +59,46 @@ class InspectionViewSet(viewsets.ModelViewSet):
             self.request, queryset, statuses=Inspection.Status.choices, critical_filter=True
         )
 
+    @action(detail=True, methods=("post",), url_path="responses")
+    @transaction.atomic
+    def save_response(self, request, pk=None):
+        inspection = Inspection.objects.select_for_update().get(pk=self.get_object().pk)
+        if inspection.performed_by_id != request.user.pk:
+            raise ValidationError("Solo el operario que inició la inspección puede registrar respuestas.")
+        if inspection.status == Inspection.Status.COMPLETED:
+            raise ValidationError("No se puede modificar una inspección finalizada.")
+        serializer = InspectionResponseWriteSerializer(
+            data=request.data,
+            context={"inspection": inspection},
+        )
+        serializer.is_valid(raise_exception=True)
+        response = serializer.save_response(inspection, request.user)
+        return Response(
+            InspectionResponseSerializer(response, context={"request": request}).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @action(detail=True, methods=("post",), url_path="complete")
+    @transaction.atomic
+    def complete(self, request, pk=None):
+        inspection = Inspection.objects.select_for_update().get(pk=self.get_object().pk)
+        if inspection.performed_by_id != request.user.pk:
+            raise ValidationError("Solo el operario que inició la inspección puede completarla.")
+        if inspection.status == Inspection.Status.COMPLETED:
+            return Response(self.get_serializer(inspection).data, status=status.HTTP_200_OK)
+
+        expected_items = set(inspection.checklist.items.values_list("pk", flat=True))
+        answered_items = set(inspection.responses.values_list("item_id", flat=True))
+        if answered_items != expected_items:
+            missing_count = len(expected_items - answered_items)
+            raise ValidationError({
+                "inspection": f"No se puede completar la inspección: faltan {missing_count} respuestas."
+            })
+
+        inspection.status = Inspection.Status.COMPLETED
+        inspection.save(update_fields=("status",))
+        return Response(self.get_serializer(inspection).data, status=status.HTTP_200_OK)
+
 
 class CheckInViewSet(viewsets.ModelViewSet):
     serializer_class = CheckInSerializer
@@ -88,6 +135,18 @@ class CheckInViewSet(viewsets.ModelViewSet):
             raise ValidationError("El check-in ya está cerrado.")
         cierre = CheckInCloseSerializer(data=request.data, context={"checkin": checkin})
         cierre.is_valid(raise_exception=True)
+        pending_inspection = Inspection.objects.select_for_update().filter(
+            checkin=checkin,
+            status=Inspection.Status.IN_PROGRESS,
+        ).first()
+        if pending_inspection:
+            expected_items = set(pending_inspection.checklist.items.values_list("pk", flat=True))
+            answered_items = set(pending_inspection.responses.values_list("item_id", flat=True))
+            if answered_items != expected_items:
+                missing_count = len(expected_items - answered_items)
+                raise ValidationError({
+                    "inspection": f"No se puede cerrar el uso: faltan {missing_count} respuestas de inspección."
+                })
         try:
             checkin.hour_meter_end = cierre.validated_data["hour_meter_end"]
             checkin.closed_at = timezone.now()
@@ -98,10 +157,6 @@ class CheckInViewSet(viewsets.ModelViewSet):
         cambios = {"status": Inspection.Status.COMPLETED}
         if "general_notes" in cierre.validated_data:
             cambios["general_notes"] = cierre.validated_data["general_notes"].strip()
-        pending_inspection = Inspection.objects.filter(
-            checkin=checkin,
-            status=Inspection.Status.IN_PROGRESS,
-        ).first()
         if pending_inspection:
             pending_inspection.status = cambios["status"]
             update_fields = ["status"]

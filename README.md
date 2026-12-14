@@ -63,7 +63,8 @@ Necesita Node.js 18+.
 ```bash
 cd front
 npm install
-cp .env.example .env             
+cp .env.example .env  
+npm run build
 npm run dev
 ```
 

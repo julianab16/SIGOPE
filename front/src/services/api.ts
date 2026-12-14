@@ -81,19 +81,27 @@ export type Api = {
   operacion: {
     equiposDisponibles(): Promise<Equipo[]>;
     checkins(): Promise<CheckIn[]>;
-    iniciarCheckin(codigo: string, horometroInicial: number): Promise<CheckIn>;
-    /** Registra el horómetro final y envía la inspección que estaba pendiente. */
+    iniciarCheckin(codigo: string, horometroInicial: number | null): Promise<CheckIn>;
+    /** Registra el horómetro final y cierra el uso del equipo. */
     cerrarCheckin(id: number, horometroFinal: number, observacionGeneral?: string): Promise<CheckIn>;
     equipo(codigo: string): Promise<Equipo>;
     listaParaEquipo(codigo: string): Promise<ListaOperativa>;
     inspeccionParaCheckin(checkin: CheckIn): Promise<ResultadoInspeccion | null>;
+    completarInspeccionAsistida(id: number): Promise<ResultadoInspeccion>;
+    detalleInspeccion(id: number): Promise<{ responses: { item: string; result: "complies" | "does_not_comply" | "not_applicable"; notes: string }[] }>;
+    iniciarInspeccionProgresiva(datos: { equipo: string; lista: string; checkin: number }): Promise<ResultadoInspeccion>;
+    guardarRespuestaInspeccion(id: number, respuesta: {
+      item: string;
+      resultado: "complies" | "does_not_comply" | "not_applicable";
+      observacion: string;
+    }): Promise<void>;
     registrarInspeccion(datos: {
       equipo: string;
       lista: string;
       checkin: number;
       respuestas: { item: string; resultado: "complies" | "does_not_comply" | "not_applicable"; observacion: string }[];
       observacionGeneral: string;
-      /** true: queda guardada en el servidor, pendiente de envío hasta cerrar el uso. */
+      /** true: queda guardada en progreso y se completa al cerrar el uso. */
       pendiente?: boolean;
     }): Promise<ResultadoInspeccion>;
     registrarNovedad(datos: { equipo: string; tipo: TipoNovedad; descripcion: string; observacion: string }): Promise<RegistroOperativo>;
@@ -140,7 +148,7 @@ type ItemApi = { identifier: string; name: string; category: number; is_critical
 type CategoriaApi = { id: number; name: string; is_active: boolean };
 type EquipoApi = { identifier: string; plate: string; equipment_type: number; equipment_type_name: string; status: string; model: string; serial_number: string; year: number | null; hour_meter: string; last_modified_by: string | null; last_modified_at: string | null };
 type ListaApi = { identifier: string; name: string; version: number; equipment_types_detail: { id: number; name: string }[]; sections: { title: string; items: { identifier: string; text: string; is_critical: boolean }[] }[] };
-type CheckInApi = { id: number; equipment: string; equipment_code: string; hour_meter_start: string; hour_meter_end: string; checked_in_at: string; closed_at: string | null; checklist_id: string | null; inspection?: { id: number; status: string; global_result: string; es_critica: boolean } | null };
+type CheckInApi = { id: number; equipment: string; equipment_code: string; hour_meter_start: string | null; hour_meter_end: string; checked_in_at: string; closed_at: string | null; checklist_id: string | null; inspection?: { id: number; status: string; global_result: string; es_critica: boolean; respuestas: number; total_items: number; completa: boolean } | null };
 type InspeccionApi = { id: number; checkin: number | null; global_result: string; es_critica: boolean };
 type RegistroApi = { id: number; estado: string; performed_at: string };
 type EvidenciaApi = { id: number; record_type: TipoRegistroOperativo; record_id: number; url: string; file: string };
@@ -208,12 +216,12 @@ const aCheckIn = (c: CheckInApi): CheckIn => ({
   id: c.id,
   equipo: c.equipment,
   codigoEquipo: c.equipment_code,
-  horometroInicial: String(c.hour_meter_start),
+  horometroInicial: c.hour_meter_start === null ? "" : String(c.hour_meter_start),
   horometroFinal: String(c.hour_meter_end),
   iniciadoEn: c.checked_in_at,
   finalizadoEn: c.closed_at,
   listaId: c.checklist_id,
-  inspeccion: c.inspection ? { id: c.inspection.id, resultadoGlobal: c.inspection.global_result, esCritica: c.inspection.es_critica, pendiente: c.inspection.status === "in_progress" } : null,
+  inspeccion: c.inspection ? { id: c.inspection.id, resultadoGlobal: c.inspection.global_result, esCritica: c.inspection.es_critica, pendiente: c.inspection.status === "in_progress", completa: c.inspection.completa, respuestas: c.inspection.respuestas, totalItems: c.inspection.total_items } : null,
 });
 const aRegistro = (r: RegistroApi): RegistroOperativo => ({ id: r.id, estado: r.estado, creadoEn: r.performed_at });
 const aEvidencia = (e: EvidenciaApi): EvidenciaAdjunta => ({
@@ -432,7 +440,7 @@ const httpApi: Api = {
     iniciarCheckin: async (codigo, horometroInicial) => aCheckIn(await http<CheckInApi>(
       "POST",
       "/inspections/checkins/",
-      { equipment: codigo, hour_meter_start: horometroInicial },
+      { equipment: codigo, ...(horometroInicial === null ? {} : { hour_meter_start: horometroInicial }) },
       { equipment: "equipo", hour_meter_start: "horometroInicial" },
     )),
     cerrarCheckin: async (id, horometroFinal, observacionGeneral) => aCheckIn(await http<CheckInApi>(
@@ -471,6 +479,28 @@ const httpApi: Api = {
         resultadoGlobal: registro.global_result,
         esCritica: registro.es_critica,
       } : null;
+    },
+    async completarInspeccionAsistida(id) {
+      const inspeccion = await http<InspeccionApi>("POST", `/inspections/records/${id}/complete/`);
+      return { id: inspeccion.id, resultadoGlobal: inspeccion.global_result, esCritica: inspeccion.es_critica };
+    },
+    detalleInspeccion: (id) => http("GET", `/inspections/records/${id}/`),
+    async iniciarInspeccionProgresiva(datos) {
+      const inspeccion = await http<InspeccionApi>("POST", "/inspections/records/", {
+        equipment: datos.equipo,
+        checklist: datos.lista,
+        checkin: datos.checkin,
+        status: "in_progress",
+        responses: [],
+      }, { equipment: "equipo", checklist: "lista", checkin: "checkin" });
+      return { id: inspeccion.id, resultadoGlobal: inspeccion.global_result, esCritica: inspeccion.es_critica };
+    },
+    async guardarRespuestaInspeccion(id, respuesta) {
+      await http("POST", `/inspections/records/${id}/responses/`, {
+        item: respuesta.item,
+        result: respuesta.resultado,
+        notes: respuesta.observacion,
+      }, { item: "ítem", result: "respuesta", notes: "observación" });
     },
     async registrarInspeccion(datos) {
       const inspeccion = await http<InspeccionApi>("POST", "/inspections/records/", {

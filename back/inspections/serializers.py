@@ -4,7 +4,9 @@ from rest_framework import serializers
 from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 
-from catalog.models import Equipment, InspectionChecklist
+from catalog.models import ChecklistItem, Equipment, InspectionChecklist
+from operational_reports.models import News
+from operations_suite.models import NewsTypeCatalog
 from common.evidence import evidence_file_error
 from .models import EquipmentCheckIn, Evidence, Inspection, InspectionResponse
 
@@ -41,10 +43,13 @@ class CheckInSerializer(serializers.ModelSerializer):
             "status": inspection.status,
             "global_result": inspection.global_result,
             "es_critica": inspection.global_result == Inspection.GlobalResult.CRITICAL_FAILURE,
+            "respuestas": inspection.responses.count(),
+            "total_items": inspection.checklist.items.count(),
+            "completa": inspection.responses.count() == inspection.checklist.items.count(),
         }
 
     def validate_hour_meter_start(self, value):
-        if value < 0:
+        if value is not None and value < 0:
             raise serializers.ValidationError("La lectura debe ser numérica y no negativa.")
         return value
 
@@ -72,7 +77,10 @@ class CheckInCloseSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         checkin = self.context["checkin"]
-        if attrs["hour_meter_end"] < checkin.hour_meter_start:
+        if (
+            checkin.hour_meter_start is not None
+            and attrs["hour_meter_end"] < checkin.hour_meter_start
+        ):
             raise serializers.ValidationError(
                 {"hour_meter_end": "La lectura final debe ser igual o mayor a la inicial."}
             )
@@ -102,6 +110,61 @@ class InspectionResponseSerializer(serializers.ModelSerializer):
             }
             inspection._checklist_item_positions = positions
         return positions.get(obj.item_id)
+
+
+class InspectionResponseWriteSerializer(serializers.Serializer):
+    item = serializers.PrimaryKeyRelatedField(queryset=ChecklistItem.objects.all())
+    result = serializers.ChoiceField(choices=InspectionResponse.Result.choices)
+    notes = serializers.CharField(required=False, allow_blank=True, trim_whitespace=True)
+    tipo_novedad = serializers.CharField(required=False)
+
+    def validate(self, attrs):
+        inspection = self.context["inspection"]
+        if not inspection.checklist.items.filter(pk=attrs["item"].pk).exists():
+            raise serializers.ValidationError({"item": "El ítem no pertenece a la lista de esta inspección."})
+        tipo = attrs.get("tipo_novedad", News.Type.DAMAGE)
+        will_report_news = (
+            attrs["result"] == InspectionResponse.Result.DOES_NOT_COMPLY
+            and bool(attrs.get("notes", "").strip())
+        )
+        if will_report_news and not NewsTypeCatalog.objects.filter(code=tipo, is_active=True).exists():
+            raise serializers.ValidationError({"tipo_novedad": "Selecciona un tipo de novedad activo del catálogo."})
+        attrs["tipo_novedad"] = tipo
+        return attrs
+
+    def save_response(self, inspection, user):
+        values = self.validated_data
+        response, _ = InspectionResponse.objects.update_or_create(
+            inspection=inspection,
+            item=values["item"],
+            defaults={"result": values["result"], "notes": values.get("notes", "")},
+        )
+        note = (response.notes or "").strip()
+        if response.result == InspectionResponse.Result.DOES_NOT_COMPLY and note:
+            news, _ = News.objects.update_or_create(
+                source_response=response,
+                defaults={
+                    "equipment": inspection.equipment,
+                    "reported_by": user,
+                    "source_inspection": inspection,
+                    "type": values["tipo_novedad"],
+                    "description": note,
+                },
+            )
+        else:
+            News.objects.filter(source_response=response).delete()
+
+        critical_failure = inspection.responses.filter(
+            result=InspectionResponse.Result.DOES_NOT_COMPLY,
+            item__is_critical=True,
+        ).exists()
+        inspection.global_result = (
+            Inspection.GlobalResult.CRITICAL_FAILURE
+            if critical_failure
+            else Inspection.GlobalResult.COMPLETED
+        )
+        inspection.save(update_fields=("global_result",))
+        return response
 
 
 class InspectionSerializer(serializers.ModelSerializer):
@@ -148,6 +211,16 @@ class InspectionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {field: "No se puede modificar en una inspección registrada." for field in fixed}
                 )
+            if (
+                attrs.get("status") == Inspection.Status.COMPLETED
+                and self.instance.status != Inspection.Status.COMPLETED
+            ):
+                expected_items = set(self.instance.checklist.items.values_list("pk", flat=True))
+                answered_items = set(self.instance.responses.values_list("item_id", flat=True))
+                if answered_items != expected_items:
+                    raise serializers.ValidationError(
+                        {"status": "No se puede completar la inspección mientras haya ítems sin responder."}
+                    )
             return attrs
 
         checkin = attrs.get("checkin")
@@ -176,7 +249,12 @@ class InspectionSerializer(serializers.ModelSerializer):
         validate_license_for_equipment(self.context["request"].user, equipment)
         response_items = [response["item"].pk for response in attrs.get("responses", [])]
         checklist_items = set(checklist.items.values_list("pk", flat=True))
-        if len(response_items) != len(set(response_items)) or set(response_items) != checklist_items:
+        is_progressive = attrs.get("status") == Inspection.Status.IN_PROGRESS
+        if len(response_items) != len(set(response_items)) or not set(response_items).issubset(checklist_items):
+            raise serializers.ValidationError(
+                {"responses": "Las respuestas deben corresponder a ítems únicos de la lista."}
+            )
+        if not is_progressive and set(response_items) != checklist_items:
             raise serializers.ValidationError(
                 {"responses": "Debe responder todos los ítems de la versión de la lista."}
             )

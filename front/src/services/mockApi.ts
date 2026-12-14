@@ -43,7 +43,7 @@ function seccionesDe(itemIds: string[]): ListaInspeccion["secciones"] {
 }
 const registros = {
   checkins: [] as (CheckIn & { operador: number })[],
-  inspecciones: [] as (ResultadoInspeccion & { equipo: string; checkin: number; respuestas: string[]; pendiente: boolean })[],
+  inspecciones: [] as (ResultadoInspeccion & { equipo: string; lista: string; checkin: number; respuestas: string[]; detalleRespuestas: { item: string; result: "complies" | "does_not_comply" | "not_applicable"; notes: string }[]; pendiente: boolean })[],
   novedades: [] as (RegistroOperativo & { equipo: string; tipo: TipoNovedad; descripcion: string; observacion: string })[],
   incidentes: [] as (RegistroOperativo & { equipo: string; ocurridoEn: string; descripcion: string; severidad: SeveridadIncidente })[],
   evidencias: [] as EvidenciaAdjunta[],
@@ -62,7 +62,7 @@ const buscar = <T extends { id: number | string }>(lista: T[], id: T["id"]) => {
 
 function conInspeccion(c: CheckIn): CheckIn {
   const i = registros.inspecciones.find((x) => x.checkin === c.id);
-  return { ...c, inspeccion: i ? { id: i.id, resultadoGlobal: i.resultadoGlobal, esCritica: i.esCritica, pendiente: i.pendiente } : null };
+  return { ...c, inspeccion: i ? { id: i.id, resultadoGlobal: i.resultadoGlobal, esCritica: i.esCritica, pendiente: i.pendiente, respuestas: i.respuestas.length, totalItems: db.listas.find((l) => l.id === i.lista)?.secciones.flatMap((s) => s.items).length ?? 0, completa: i.respuestas.length === (db.listas.find((l) => l.id === i.lista)?.secciones.flatMap((s) => s.items).length ?? 0) } : null };
 }
 
 export const mockApi: Api = {
@@ -220,7 +220,7 @@ export const mockApi: Api = {
         id: ++siguienteRegistro,
         equipo: codigo,
         codigoEquipo: codigo,
-        horometroInicial: String(horometroInicial),
+        horometroInicial: horometroInicial === null ? "" : String(horometroInicial),
         horometroFinal: "0",
         iniciadoEn: new Date().toISOString(),
         finalizadoEn: null,
@@ -234,12 +234,12 @@ export const mockApi: Api = {
       const checkin = registros.checkins.find((c) => c.id === id);
       if (!checkin || checkin.finalizadoEn) throw new ApiError(400, { detail: ["El check-in no está abierto."] });
       const final = Number(horometroFinal);
-      if (!Number.isFinite(final) || final < Number(checkin.horometroInicial)) {
+      if (!Number.isFinite(final) || (checkin.horometroInicial && final < Number(checkin.horometroInicial))) {
         throw new ApiError(400, { horometroFinal: ["La lectura final debe ser igual o mayor a la inicial."] });
       }
       checkin.horometroFinal = String(final);
       checkin.finalizadoEn = new Date().toISOString();
-      registros.inspecciones.forEach((i) => { if (i.checkin === id) i.pendiente = false; }); // se envía al cerrar
+      registros.inspecciones.forEach((i) => { if (i.checkin === id) i.pendiente = false; });
       return esperar(conInspeccion(checkin));
     },
     async equipo(codigo) {
@@ -269,6 +269,41 @@ export const mockApi: Api = {
         esCritica: registro.esCritica,
       }) : esperar(null);
     },
+    async completarInspeccionAsistida(id) {
+      const inspeccion = registros.inspecciones.find((registro) => registro.id === id);
+      if (!inspeccion) throw new ApiError(404, { detail: ["No se encontró la inspección."] });
+      inspeccion.pendiente = false;
+      return esperar({
+        id: inspeccion.id,
+        resultadoGlobal: inspeccion.resultadoGlobal,
+        esCritica: inspeccion.esCritica,
+      });
+    },
+    async detalleInspeccion(id) {
+      const registro = registros.inspecciones.find((i) => i.id === id);
+      if (!registro) throw new ApiError(404, { detail: ["No se encontró la inspección."] });
+      return esperar({ responses: registro.detalleRespuestas });
+    },
+    async iniciarInspeccionProgresiva(datos) {
+      const lista = db.listas.find((l) => l.id === datos.lista);
+      if (!lista) throw new ApiError(404, { lista: ["No se encontró la lista de inspección."] });
+      const resultado: ResultadoInspeccion = { id: ++siguienteRegistro, resultadoGlobal: "completed", esCritica: false };
+      registros.inspecciones.push({ ...resultado, equipo: datos.equipo, lista: datos.lista, checkin: datos.checkin, respuestas: [], detalleRespuestas: [], pendiente: true });
+      return esperar(resultado);
+    },
+    async guardarRespuestaInspeccion(id, respuesta) {
+      const inspeccion = registros.inspecciones.find((i) => i.id === id);
+      if (!inspeccion) throw new ApiError(404, { detail: ["No se encontró la inspección."] });
+      if (!inspeccion.respuestas.includes(respuesta.item)) inspeccion.respuestas.push(respuesta.item);
+      const existente = inspeccion.detalleRespuestas.find((r) => r.item === respuesta.item);
+      if (existente) Object.assign(existente, { result: respuesta.resultado, notes: respuesta.observacion });
+      else inspeccion.detalleRespuestas.push({ item: respuesta.item, result: respuesta.resultado, notes: respuesta.observacion });
+      const lista = db.listas.find((l) => l.id === inspeccion.lista);
+      const criticos = new Set(lista?.secciones.flatMap((s, si) => s.items.flatMap((item, ii) => item.critico ? [`${lista.id}-${si}-${ii}`] : [])) ?? []);
+      inspeccion.esCritica = inspeccion.esCritica || (criticos.has(respuesta.item) && respuesta.resultado === "does_not_comply");
+      inspeccion.resultadoGlobal = inspeccion.esCritica ? "critical_failure" : "completed";
+      await esperar(null);
+    },
     async registrarInspeccion(datos) {
       const lista = db.listas.find((l) => l.id === datos.lista);
       if (!lista) throw new ApiError(404, { lista: ["No se encontró la lista de inspección."] });
@@ -279,7 +314,7 @@ export const mockApi: Api = {
       const criticos = new Set(lista.secciones.flatMap((s, si) => s.items.flatMap((item, ii) => item.critico ? [`${lista.id}-${si}-${ii}`] : [])));
       const esCritica = datos.respuestas.some((r) => criticos.has(r.item) && r.resultado === "does_not_comply");
       const resultado: ResultadoInspeccion = { id: ++siguienteRegistro, resultadoGlobal: esCritica ? "critical_failure" : "completed", esCritica };
-      registros.inspecciones.push({ ...resultado, equipo: datos.equipo, checkin: datos.checkin, respuestas: datos.respuestas.map((r) => r.item), pendiente: !!datos.pendiente });
+      registros.inspecciones.push({ ...resultado, equipo: datos.equipo, lista: datos.lista, checkin: datos.checkin, respuestas: datos.respuestas.map((r) => r.item), detalleRespuestas: datos.respuestas.map((r) => ({ item: r.item, result: r.resultado, notes: r.observacion })), pendiente: !!datos.pendiente });
       return esperar(resultado);
     },
     async registrarNovedad(datos) {

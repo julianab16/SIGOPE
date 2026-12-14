@@ -29,6 +29,13 @@ class News(models.Model):
         on_delete=models.SET_NULL,
         related_name="reported_news",
     )
+    source_response = models.OneToOneField(
+        "inspections.InspectionResponse",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reported_news",
+    )
     reported_at = models.DateTimeField(auto_now_add=True)
     type = models.CharField(max_length=30, choices=Type.choices, default=Type.DAMAGE)
     description = models.TextField(default="")

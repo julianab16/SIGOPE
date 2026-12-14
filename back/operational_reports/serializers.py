@@ -12,6 +12,7 @@ class NewsSerializer(serializers.ModelSerializer):
     source_inspection = serializers.PrimaryKeyRelatedField(
         queryset=Inspection.objects.all(), required=False, allow_null=True
     )
+    source_response = serializers.PrimaryKeyRelatedField(read_only=True)
     estado = serializers.CharField(source="status", read_only=True)
     general_notes = serializers.CharField(source="notes", required=False, allow_blank=True)
     equipment_code = serializers.CharField(source="equipment.identifier", read_only=True)
@@ -22,7 +23,7 @@ class NewsSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = News
-        fields = ("id", "equipment", "equipment_code", "equipment_type", "performed_by", "reporter_id", "reporter_name", "performed_at", "tipo", "description", "estado", "general_notes", "source_inspection")
+        fields = ("id", "equipment", "equipment_code", "equipment_type", "performed_by", "reporter_id", "reporter_name", "performed_at", "tipo", "description", "estado", "general_notes", "source_inspection", "source_response")
         read_only_fields = ("id", "performed_by", "performed_at", "estado")
 
     def validate_tipo(self, value):

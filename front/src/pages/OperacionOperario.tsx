@@ -43,9 +43,17 @@ type WindowWithSpeechRecognition = Window & {
   webkitSpeechRecognition?: new () => SpeechRecognitionLike;
 };
 
+function puedeUsarModoAsistido() {
+  if (typeof window === "undefined" || !window.isSecureContext || !("speechSynthesis" in window)) {
+    return false;
+  }
+  const ventana = window as WindowWithSpeechRecognition;
+  return typeof (ventana.SpeechRecognition ?? ventana.webkitSpeechRecognition) === "function";
+}
+
 const hora = (valor: string) => new Date(valor).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" });
 const lectura = (texto: string) => (texto.trim() === "" ? NaN : Number(texto.replace(",", ".")));
-const horas = (valor: string) => String(Number(valor)); // "1690.00" → "1690"
+const horas = (valor: string) => valor.trim() ? String(Number(valor)) : "";
 
 export default function OperacionOperario({ puedeReportar = false }: { puedeReportar?: boolean }) {
   const [equipos, setEquipos] = useState<Equipo[] | null>(null);
@@ -54,6 +62,8 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
   const [equipo, setEquipo] = useState<Equipo | null>(null);
   const [uso, setUso] = useState<CheckIn | null>(null); // uso abierto del vehículo elegido
   const [lista, setLista] = useState<ListaOperativa | null>(null);
+  const [modoInspeccion, setModoInspeccion] = useState<"estandar" | "asistido">("estandar");
+  const [inspeccionId, setInspeccionId] = useState<number | null>(null);
   const [borrador, setBorrador] = useState<Borrador>(borradorVacio);
   const [inicial, setInicial] = useState("");
   const [final, setFinal] = useState("");
@@ -82,8 +92,31 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     else if (abierto) { setEquipo(null); setEquipo(await api.operacion.equipo(abierto.codigoEquipo).catch(() => null)); }
   };
 
+  const reanudarInspeccion = async () => {
+    if (!uso?.inspeccion) return;
+    setError(""); setGuardando(true);
+    try {
+      const [checklist, detalle] = await Promise.all([
+        api.operacion.listaParaEquipo(uso.codigoEquipo),
+        api.operacion.detalleInspeccion(uso.inspeccion.id),
+      ]);
+      const respuestas: Borrador["respuestas"] = {};
+      const notas: Borrador["notas"] = {};
+      detalle.responses.forEach((respuesta) => {
+        respuestas[respuesta.item] = respuesta.result;
+        if (respuesta.notes) notas[respuesta.item] = respuesta.notes;
+      });
+      setLista(checklist);
+      setBorrador({ respuestas, notas });
+      setInspeccionId(uso.inspeccion.id);
+      setModoInspeccion("asistido");
+      setVista("inspeccion"); window.scrollTo({ top: 0 });
+    } catch (e) { setError(textoError(e)); }
+    finally { setGuardando(false); }
+  };
+
   // Paso 2 → 3: registra el uso (con el horómetro inicial) y abre la lista de inspección.
-  const iniciarInspeccion = async () => {
+  const iniciarInspeccion = async (modo: "estandar" | "asistido" = "estandar") => {
     const codigo = uso?.codigoEquipo ?? equipo?.codigo;
     if (!codigo) return;
     setError(""); setGuardando(true);
@@ -91,11 +124,18 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
       let actual = uso;
       if (!actual) {
         const valor = lectura(inicial);
-        if (!Number.isFinite(valor) || valor < 0) { setError("Escribe el horómetro inicial: el número que marca el vehículo ahora."); return; }
-        actual = await api.operacion.iniciarCheckin(codigo, valor);
+        if (inicial.trim() && (!Number.isFinite(valor) || valor < 0)) { setError("El horómetro inicial debe ser un número no negativo."); return; }
+        actual = await api.operacion.iniciarCheckin(codigo, Number.isFinite(valor) ? valor : null);
         setUso(actual);
       }
-      setLista(await api.operacion.listaParaEquipo(codigo));
+      const checklist = await api.operacion.listaParaEquipo(codigo);
+      setLista(checklist);
+      setModoInspeccion(modo);
+      setInspeccionId(null);
+      if (modo === "asistido") {
+        const inspeccion = await api.operacion.iniciarInspeccionProgresiva({ equipo: codigo, lista: checklist.id, checkin: actual.id });
+        setInspeccionId(inspeccion.id);
+      }
       setVista("inspeccion"); window.scrollTo({ top: 0 });
     } catch (e) { setError(textoError(e)); }
     finally { setGuardando(false); }
@@ -115,15 +155,30 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     }
     setError(""); setGuardando(true);
     try {
-      const resultado = await api.operacion.registrarInspeccion({
+      const resultado = modoInspeccion === "asistido" && inspeccionId
+        ? await api.operacion.completarInspeccionAsistida(inspeccionId)
+        : await api.operacion.registrarInspeccion({
         equipo: uso.codigoEquipo, lista: lista.id, checkin: uso.id, pendiente: true,
         observacionGeneral: "", // la observación final se escribe en el panel del vehículo al enviar
         respuestas: items.map((i) => ({ item: i.id, resultado: borrador.respuestas[i.id], observacion: borrador.respuestas[i.id] === "does_not_comply" ? borrador.notas[i.id].trim() : "" })),
       });
-      setUso({ ...uso, inspeccion: { ...resultado, pendiente: true } });
+      const totalItems = lista.secciones.reduce((total, seccion) => total + seccion.items.length, 0);
+      setUso({ ...uso, inspeccion: { ...resultado, pendiente: modoInspeccion !== "asistido", completa: true, respuestas: totalItems, totalItems } });
       setVista("vehiculo"); window.scrollTo({ top: 0 });
     } catch (e) { setError(textoError(e)); }
     finally { setGuardando(false); }
+  };
+
+  const guardarRespuestaAsistida = async (respuesta: { item: string; resultado: Respuesta; observacion: string }) => {
+    if (!inspeccionId) return false;
+    setError(""); setGuardando(true);
+    try {
+      await api.operacion.guardarRespuestaInspeccion(inspeccionId, respuesta);
+      return true;
+    } catch (e) {
+      setError(textoError(e));
+      return false;
+    } finally { setGuardando(false); }
   };
 
   // Paso 4: horómetro final + envío.
@@ -131,7 +186,8 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     if (!uso) return;
     const valor = lectura(final);
     if (!Number.isFinite(valor)) return setError("Escribe el horómetro final: el número que marca el vehículo al terminar.");
-    if (valor < Number(uso.horometroInicial)) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
+    const inicialRegistrado = lectura(uso.horometroInicial);
+    if (Number.isFinite(inicialRegistrado) && valor < inicialRegistrado) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
     setError(""); setGuardando(true);
     try { await api.operacion.cerrarCheckin(uso.id, valor, observacion.trim()); setVista("enviada"); window.scrollTo({ top: 0 }); }
     catch (e) { setError(textoError(e)); }
@@ -150,12 +206,16 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     </section>
   </div>;
 
-  if (vista === "inspeccion" && lista && uso) return <Inspeccion lista={lista} codigo={uso.codigoEquipo} borrador={borrador} setBorrador={setBorrador} guardando={guardando} aviso={aviso}
-    onVolver={() => { setError(""); setVista("vehiculo"); window.scrollTo({ top: 0 }); }} onFinalizar={finalizarInspeccion} />;
+  if (vista === "inspeccion" && lista && uso) return modoInspeccion === "asistido" && inspeccionId
+    ? <InspeccionAsistida lista={lista} codigo={uso.codigoEquipo} borrador={borrador} setBorrador={setBorrador} guardando={guardando} aviso={aviso}
+      onGuardar={guardarRespuestaAsistida} onVolver={() => { setError(""); setVista("vehiculo"); window.scrollTo({ top: 0 }); }} onFinalizar={finalizarInspeccion} />
+    : <InspeccionEstandar lista={lista} codigo={uso.codigoEquipo} borrador={borrador} setBorrador={setBorrador} guardando={guardando} aviso={aviso}
+      onVolver={() => { setError(""); setVista("vehiculo"); window.scrollTo({ top: 0 }); }} onFinalizar={finalizarInspeccion} />;
 
   if (vista === "vehiculo") {
     const codigo = uso?.codigoEquipo ?? equipo?.codigo ?? "";
     const insp = uso?.inspeccion ?? null;
+    const modoAsistidoDisponible = puedeUsarModoAsistido();
     return <div className="mx-auto max-w-3xl">
       <button onClick={volverAEquipos} className="mb-4 flex min-h-12 items-center gap-2 rounded-xl px-2 text-base font-black text-[#8A6500] hover:bg-[#F5B800]/10"><span className="rotate-180"><Icon name="arrow" size={20} /></span>Volver a los vehículos</button>
       <section className={`${card} overflow-hidden`}>
@@ -170,21 +230,36 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
         </div>
 
         <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
-          <Horometro titulo="Horómetro inicial" ayuda={uso ? `Registrado ${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h` : "El número que marca el vehículo ahora"}
+          <Horometro titulo="Horómetro inicial (opcional)" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Puedes dejarlo vacío y continuar.` : "Si no puedes leerlo ahora, déjalo vacío y continúa con la inspección."}
             valor={inicial} onCambio={setInicial} bloqueado={!!uso} />
-          <Horometro titulo="Horómetro final" ayuda={insp ? "Escríbelo al terminar la jornada" : "Se llena al terminar la jornada, después de la inspección"}
-            valor={final} onCambio={setFinal} bloqueado={!insp} />
+          <Horometro titulo="Horómetro final" ayuda={insp?.completa ? "Escríbelo al terminar la jornada" : "Se habilita al completar la inspección"}
+            valor={final} onCambio={setFinal} bloqueado={!insp?.completa} />
         </div>
 
         <div className="border-t border-slate-200 bg-slate-50 p-5 sm:p-6">
           {!insp ? <>
             {aviso}
-            <button disabled={guardando} onClick={iniciarInspeccion} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Revisar vehículo · Iniciar inspección"}</button>
+            {modoAsistidoDisponible
+              ? <div className="grid gap-3 sm:grid-cols-2">
+                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar")} className={`${btnGhost} min-h-16 text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Inspección estándar"}</button>
+                <button disabled={guardando} onClick={() => iniciarInspeccion("asistido")} className={`${btnPrimary} min-h-16 text-lg`}><Icon name="mic" size={22} />{guardando ? "Abriendo…" : "Modo asistido por voz"}</button>
+              </div>
+              : <>
+                <p className="mb-3 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-800">El modo asistido requiere un sitio seguro (HTTPS o localhost), lectura en voz alta y reconocimiento de voz. Este navegador no cumple esos requisitos; puedes continuar con la inspección estándar.</p>
+                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar")} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Iniciar inspección estándar"}</button>
+              </>}
+          </> : insp.pendiente && !insp.completa ? <>
+            {aviso}
+            <div className="rounded-xl bg-amber-50 p-4 text-amber-900">
+              <p className="text-lg font-black">Inspección en curso</p>
+              <p className="mt-1 text-sm font-semibold">Tienes {insp.respuestas} de {insp.totalItems} ítems guardados. Puedes continuar donde quedaste.</p>
+            </div>
+            <button disabled={guardando} onClick={reanudarInspeccion} className={`${btnPrimary} mt-4 min-h-16 w-full text-lg`}><Icon name="arrow" size={22} />{guardando ? "Abriendo…" : "Continuar inspección"}</button>
           </> : <>
             <div className={`rounded-xl p-4 ${insp.esCritica ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>
               <p className="flex items-center gap-2 text-lg font-black"><Icon name={insp.esCritica ? "warning" : "check"} />Inspección terminada</p>
-              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : "Está guardada. Se enviará cuando escribas el horómetro final."}</p>
-              {insp.esCritica && <p className="mt-1 text-sm font-semibold">La inspección quedará guardada y se enviará con el horómetro final.</p>}
+              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará cuando escribas el horómetro final." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que escribas el horómetro final."}</p>
+              {insp.esCritica && <p className="mt-1 text-sm font-semibold">{insp.pendiente ? "La inspección quedará guardada y se enviará con el horómetro final." : "La alerta crítica ya fue generada. El uso del vehículo sigue abierto hasta registrar el horómetro final."}</p>}
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4"><p className="text-sm font-black">Fotos o documentos (opcional)</p><CargaEvidencias key={`inspection-${insp.id}`} tipo="inspection" idRegistro={insp.id} /></div>
             <label className="mt-4 block rounded-xl border border-slate-200 bg-white p-4">
@@ -243,7 +318,127 @@ function ElegirVehiculo({ equipos, usos, aviso, onElegir, onContinuar }: { equip
   </>;
 }
 
-function Inspeccion({ lista, codigo, borrador, setBorrador, guardando, aviso, onVolver, onFinalizar }: {
+function InspeccionAsistida({ lista, codigo, borrador, setBorrador, guardando, aviso, onGuardar, onVolver, onFinalizar }: {
+  lista: ListaOperativa; codigo: string; borrador: Borrador; setBorrador: React.Dispatch<React.SetStateAction<Borrador>>; guardando: boolean; aviso: React.ReactNode;
+  onGuardar: (respuesta: { item: string; resultado: Respuesta; observacion: string }) => Promise<boolean>;
+  onVolver: () => void; onFinalizar: () => void;
+}) {
+  const items = lista.secciones.flatMap((seccion) => seccion.items.map((item) => ({ ...item, seccion: seccion.titulo })));
+  const [indice, setIndice] = useState(0);
+  const [resumen, setResumen] = useState(false);
+  const [mensaje, setMensaje] = useState("");
+  const [escuchando, setEscuchando] = useState(false);
+  const reconocimiento = useRef<SpeechRecognitionLike | null>(null);
+  const item = items[indice];
+  const respondidos = items.filter((actual) => borrador.respuestas[actual.id]).length;
+
+  useEffect(() => () => {
+    window.speechSynthesis?.cancel();
+    reconocimiento.current?.abort();
+  }, []);
+
+  const escuchar = () => {
+    if (!item || !("speechSynthesis" in window)) {
+      setMensaje("La lectura en voz alta no está disponible en este navegador. Puedes continuar leyendo el texto en pantalla.");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const voz = new SpeechSynthesisUtterance(item.texto);
+    voz.lang = "es-CO";
+    const voces = window.speechSynthesis.getVoices();
+    voz.voice = voces.find((v) => v.lang.toLowerCase() === "es-co") ?? voces.find((v) => v.lang.toLowerCase().startsWith("es")) ?? null;
+    voz.onerror = () => setMensaje("No se pudo leer este ítem en voz alta. Puedes continuar con el texto en pantalla.");
+    voz.onstart = () => setMensaje("");
+    window.speechSynthesis.speak(voz);
+  };
+
+  const dictar = () => {
+    if (!item) return;
+    const ventana = window as WindowWithSpeechRecognition;
+    const Constructor = ventana.SpeechRecognition ?? ventana.webkitSpeechRecognition;
+    if (!Constructor) {
+      setMensaje("Este navegador no permite dictar. Puedes escribir la observación manualmente.");
+      return;
+    }
+    const voz = new Constructor();
+    voz.lang = "es-CO";
+    voz.continuous = false;
+    voz.interimResults = false;
+    voz.onstart = () => { setEscuchando(true); setMensaje("Habla ahora. Al terminar, revisa y edita el texto transcrito."); };
+    voz.onresult = (evento) => {
+      const texto = Array.from(evento.results).slice(evento.resultIndex).map((r) => r[0].transcript).join(" ").trim();
+      if (texto) setBorrador((actual) => ({ ...actual, notas: { ...actual.notas, [item.id]: [actual.notas[item.id]?.trim(), texto].filter(Boolean).join(" ") } }));
+    };
+    voz.onerror = () => setMensaje("No se pudo dictar. Revisa el permiso del micrófono o escribe la observación.");
+    voz.onend = () => { reconocimiento.current = null; setEscuchando(false); };
+    reconocimiento.current?.abort();
+    reconocimiento.current = voz;
+    try { voz.start(); } catch { setMensaje("No se pudo iniciar el micrófono. Puedes escribir la observación."); }
+  };
+
+  const guardarYContinuar = async () => {
+    if (!item) return;
+    const resultado = borrador.respuestas[item.id];
+    const observacion = borrador.notas[item.id]?.trim() ?? "";
+    if (!resultado) { setMensaje("Elige una respuesta para continuar."); return; }
+    if (resultado === "does_not_comply" && !observacion) { setMensaje("Describe la observación antes de continuar."); return; }
+    setMensaje("");
+    if (!await onGuardar({ item: item.id, resultado, observacion })) return;
+    window.speechSynthesis?.cancel();
+    if (indice === items.length - 1) setResumen(true);
+    else setIndice((actual) => actual + 1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  if (resumen) return <div className="mx-auto max-w-3xl">
+    <section className={`${card} p-5 sm:p-7`}>
+      <h2 className="text-2xl font-black">Resumen de la inspección</h2>
+      <p className="mt-1 text-base text-slate-600">Revisa tus respuestas antes de guardar la inspección.</p>
+      <div className="mt-4 space-y-3">{items.map((actual, i) => <div key={actual.id} className="rounded-xl border border-slate-200 p-4">
+        <p className="text-sm font-bold text-slate-500">Ítem {i + 1} de {items.length} · {actual.seccion}</p>
+        <p className="mt-1 font-black">{actual.texto}</p>
+        <p className="mt-1 text-sm font-semibold">{RESPUESTAS.find((r) => r.valor === borrador.respuestas[actual.id])?.etiqueta ?? "Pendiente"}</p>
+        {borrador.notas[actual.id] && <p className="mt-1 text-sm text-slate-600">{borrador.notas[actual.id]}</p>}
+        <button className={`${btnGhost} mt-3 min-h-11`} onClick={() => { setIndice(i); setResumen(false); }}>Revisar este ítem</button>
+      </div>)}</div>
+      <div className="mt-5">{aviso}</div>
+      <button disabled={guardando} onClick={onFinalizar} className={`${btnPrimary} mt-2 min-h-16 w-full text-lg`}><Icon name="check" size={22} />{guardando ? "Guardando…" : "Guardar inspección"}</button>
+      <p className="mt-2 text-center text-sm font-semibold text-slate-500">Al confirmar, la inspección queda registrada. El uso se cierra al ingresar el horómetro final.</p>
+    </section>
+  </div>;
+
+  return <div className="mx-auto max-w-2xl">
+    <button onClick={onVolver} className="mb-4 flex min-h-12 items-center gap-2 rounded-xl px-2 text-base font-black text-[#8A6500] hover:bg-[#F5B800]/10"><span className="rotate-180"><Icon name="arrow" size={20} /></span>Volver al vehículo</button>
+    <section className={`${card} p-5 sm:p-7`} aria-label="Inspección asistida por voz">
+      <p className="text-sm font-black uppercase tracking-wider text-[#8A6500]">Inspección de {codigo}</p>
+      <div className="mt-2 flex items-center gap-3"><div className="h-3 flex-1 overflow-hidden rounded-full bg-slate-200"><div className="h-full rounded-full bg-[#F5B800] transition-all" style={{ width: `${items.length ? ((indice + (borrador.respuestas[item?.id ?? ""] ? 1 : 0)) / items.length) * 100 : 0}%` }} /></div><span className="shrink-0 text-sm font-black">{indice + 1} de {items.length}</span></div>
+      {item ? <>
+        <p className="mt-5 text-sm font-bold text-slate-500">{item.seccion}{item.critico ? " · Ítem crítico" : ""}</p>
+        <h2 className="mt-2 text-2xl font-black leading-snug sm:text-3xl">{item.texto}</h2>
+        <button type="button" onClick={escuchar} className={`${btnPrimary} mt-4 min-h-14 w-full text-lg`}><Icon name="mic" size={22} />Escuchar ítem</button>
+        {mensaje && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-800">{mensaje}</p>}
+        <fieldset className="mt-5">
+          <legend className="mb-2 text-base font-black">¿El ítem cumple?</legend>
+          <div className="grid gap-2 sm:grid-cols-3">{RESPUESTAS.map((op) => <button key={op.valor} type="button" aria-pressed={borrador.respuestas[item.id] === op.valor} onClick={() => setBorrador((actual) => ({ ...actual, respuestas: { ...actual.respuestas, [item.id]: op.valor } }))} className={`min-h-14 rounded-xl border-2 px-3 text-base font-black ${borrador.respuestas[item.id] === op.valor ? op.activo : "border-slate-200 bg-white text-slate-700"}`}>{op.etiqueta}</button>)}</div>
+        </fieldset>
+        {borrador.respuestas[item.id] === "does_not_comply" && <div className="mt-5">
+          {item.critico && <p className="mb-3 rounded-lg bg-red-50 p-3 text-sm font-bold text-red-700">Falla crítica: no operes el vehículo y avisa al jefe de taller.</p>}
+          <label className="block text-base font-black">Observación <span className="text-red-600">*</span><textarea value={borrador.notas[item.id] ?? ""} onChange={(e) => setBorrador((actual) => ({ ...actual, notas: { ...actual.notas, [item.id]: e.target.value } }))} className={`${input} mt-2 min-h-28 w-full py-3 text-base`} placeholder="Dicta o escribe lo que encontraste" /></label>
+          <button type="button" disabled={escuchando} onClick={dictar} className={`${btnGhost} mt-2 min-h-12`}>{escuchando ? "Escuchando…" : "Dictar observación"}</button>
+          <p className="mt-2 text-xs text-slate-500">El audio se procesa en el navegador y no se envía al backend.</p>
+        </div>}
+        <div className="mt-6 grid grid-cols-2 gap-3">
+          <button type="button" disabled={indice === 0 || guardando} onClick={() => { setIndice((actual) => actual - 1); window.speechSynthesis?.cancel(); }} className={`${btnGhost} min-h-14`}><Icon name="arrow" size={20} />Anterior</button>
+          <button type="button" disabled={guardando} onClick={guardarYContinuar} className={`${btnPrimary} min-h-14`}>{guardando ? "Guardando…" : indice === items.length - 1 ? "Revisar resumen" : "Guardar y continuar"}<Icon name="arrow" size={20} /></button>
+        </div>
+        <p className="mt-3 text-center text-xs font-semibold text-slate-500">{respondidos} respuestas guardadas de {items.length}. Puedes volver al ítem anterior.</p>
+      </> : <p>La lista no tiene ítems.</p>}
+    </section>
+    <div className="mt-4">{aviso}</div>
+  </div>;
+}
+
+function InspeccionEstandar({ lista, codigo, borrador, setBorrador, guardando, aviso, onVolver, onFinalizar }: {
   lista: ListaOperativa; codigo: string; borrador: Borrador; setBorrador: React.Dispatch<React.SetStateAction<Borrador>>; guardando: boolean; aviso: React.ReactNode; onVolver: () => void; onFinalizar: () => void;
 }) {
   const items = lista.secciones.flatMap((s) => s.items);

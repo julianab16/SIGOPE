@@ -195,6 +195,143 @@ class InspectionApiTests(APITestCase):
         self.assertEqual(response.data["global_result"], Inspection.GlobalResult.CRITICAL_FAILURE)
         self.assertTrue(response.data["es_critica"])
 
+    def test_progressive_inspection_creates_hu12_news_and_blocks_incomplete_close(self):
+        self.item.is_critical = True
+        self.item.save(update_fields=["is_critical"])
+        checkin_id = self.start_checkin()
+        started = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "checkin": checkin_id,
+                "status": Inspection.Status.IN_PROGRESS,
+                "responses": [],
+            },
+            format="json",
+        )
+        self.assertEqual(started.status_code, status.HTTP_201_CREATED, started.data)
+        inspection_id = started.data["id"]
+
+        incomplete_close = self.client.post(
+            f"/api/inspections/checkins/{checkin_id}/close/",
+            {"hour_meter_end": "100"},
+            format="json",
+        )
+        self.assertEqual(incomplete_close.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIsNone(EquipmentCheckIn.objects.get(pk=checkin_id).closed_at)
+
+        answer_url = f"/api/inspections/records/{inspection_id}/responses/"
+        first_answer = self.client.post(
+            answer_url,
+            {
+                "item": self.item.identifier,
+                "result": InspectionResponse.Result.DOES_NOT_COMPLY,
+                "notes": "Fuga detectada en la manguera.",
+                "tipo_novedad": News.Type.MECHANICAL_FAILURE,
+            },
+            format="json",
+        )
+        self.assertEqual(first_answer.status_code, status.HTTP_200_OK, first_answer.data)
+        self.assertEqual(News.objects.filter(source_response__inspection_id=inspection_id).count(), 1)
+        news = News.objects.get(source_response__inspection_id=inspection_id)
+        self.assertEqual(news.description, "Fuga detectada en la manguera.")
+        self.assertEqual(news.status, News.Status.REPORTED)
+        self.assertEqual(news.reported_by, self.operator)
+
+        edited_answer = self.client.post(
+            answer_url,
+            {
+                "item": self.item.identifier,
+                "result": InspectionResponse.Result.DOES_NOT_COMPLY,
+                "notes": "Fuga de aceite en la manguera hidráulica.",
+                "tipo_novedad": News.Type.MECHANICAL_FAILURE,
+            },
+            format="json",
+        )
+        self.assertEqual(edited_answer.status_code, status.HTTP_200_OK)
+        news.refresh_from_db()
+        self.assertEqual(news.description, "Fuga de aceite en la manguera hidráulica.")
+        self.assertEqual(News.objects.filter(source_response__inspection_id=inspection_id).count(), 1)
+
+        closed = self.client.post(
+            f"/api/inspections/checkins/{checkin_id}/close/",
+            {"hour_meter_end": "100"},
+            format="json",
+        )
+        self.assertEqual(closed.status_code, status.HTTP_200_OK, closed.data)
+        self.assertEqual(closed.data["inspection"]["status"], Inspection.Status.COMPLETED)
+        self.assertEqual(CriticalAlert.objects.filter(inspection_id=inspection_id).count(), 1)
+
+    def test_progressive_response_rejects_item_outside_checklist(self):
+        checkin_id = self.start_checkin()
+        started = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "checkin": checkin_id,
+                "status": Inspection.Status.IN_PROGRESS,
+                "responses": [],
+            },
+            format="json",
+        )
+        self.assertEqual(started.status_code, status.HTTP_201_CREATED, started.data)
+        foreign_item = ChecklistItem.objects.create(
+            identifier="ITEM-FOREIGN", name="Foreign item", category=self.category
+        )
+        response = self.client.post(
+            f"/api/inspections/records/{started.data['id']}/responses/",
+            {"item": foreign_item.identifier, "result": InspectionResponse.Result.COMPLIES},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_completing_assisted_inspection_generates_critical_alert_before_checkin_closes(self):
+        self.item.is_critical = True
+        self.item.save(update_fields=["is_critical"])
+        checkin_id = self.start_checkin()
+        started = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "checkin": checkin_id,
+                "status": Inspection.Status.IN_PROGRESS,
+                "responses": [],
+            },
+            format="json",
+        )
+        inspection_id = started.data["id"]
+        complete_url = f"/api/inspections/records/{inspection_id}/complete/"
+
+        incomplete = self.client.post(complete_url, {}, format="json")
+        self.assertEqual(incomplete.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(CriticalAlert.objects.count(), 0)
+
+        answered = self.client.post(
+            f"/api/inspections/records/{inspection_id}/responses/",
+            {
+                "item": self.item.identifier,
+                "result": InspectionResponse.Result.DOES_NOT_COMPLY,
+                "notes": "Falla crítica dictada y revisada.",
+            },
+            format="json",
+        )
+        self.assertEqual(answered.status_code, status.HTTP_200_OK, answered.data)
+        self.assertEqual(CriticalAlert.objects.count(), 0)
+
+        completed = self.client.post(complete_url, {}, format="json")
+        self.assertEqual(completed.status_code, status.HTTP_200_OK, completed.data)
+        self.assertEqual(completed.data["status"], Inspection.Status.COMPLETED)
+        self.assertTrue(completed.data["es_critica"])
+        self.assertEqual(CriticalAlert.objects.filter(inspection_id=inspection_id).count(), 1)
+        self.assertIsNone(EquipmentCheckIn.objects.get(pk=checkin_id).closed_at)
+
+        repeated = self.client.post(complete_url, {}, format="json")
+        self.assertEqual(repeated.status_code, status.HTTP_200_OK)
+        self.assertEqual(CriticalAlert.objects.filter(inspection_id=inspection_id).count(), 1)
+
     def test_hu15_assisted_inspection_uses_ordered_items_notes_news_and_existing_alerts(self):
         second_item = ChecklistItem.objects.create(
             identifier="ITEM-02",
@@ -368,6 +505,45 @@ class InspectionApiTests(APITestCase):
         self.assertEqual(checkin.operator, self.operator)
         self.assertEqual(checkin.hour_meter_start, Decimal("125.50"))
         self.assertIsNone(checkin.closed_at)
+
+    def test_checkin_and_progressive_inspection_can_start_without_initial_hour_meter(self):
+        created = self.client.post(
+            "/api/inspections/checkins/",
+            {"equipment": self.equipment.identifier},
+            format="json",
+        )
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED, created.data)
+        self.assertIsNone(created.data["hour_meter_start"])
+        self.assertIsNone(EquipmentCheckIn.objects.get(pk=created.data["id"]).hour_meter_start)
+
+        inspection = self.client.post(
+            "/api/inspections/records/",
+            {
+                "equipment": self.equipment.identifier,
+                "checklist": self.checklist.identifier,
+                "checkin": created.data["id"],
+                "status": Inspection.Status.IN_PROGRESS,
+                "responses": [],
+            },
+            format="json",
+        )
+        self.assertEqual(inspection.status_code, status.HTTP_201_CREATED, inspection.data)
+
+    def test_checkin_can_close_when_initial_hour_meter_was_omitted(self):
+        created = self.client.post(
+            "/api/inspections/checkins/",
+            {"equipment": self.equipment.identifier},
+            format="json",
+        )
+
+        closed = self.client.post(
+            f"/api/inspections/checkins/{created.data['id']}/close/",
+            {"hour_meter_end": "5"},
+            format="json",
+        )
+
+        self.assertEqual(closed.status_code, status.HTTP_200_OK, closed.data)
+        self.assertIsNone(EquipmentCheckIn.objects.get(pk=created.data["id"]).hour_meter_start)
 
     def test_equipment_cannot_have_two_open_checkins(self):
         EquipmentCheckIn.objects.create(

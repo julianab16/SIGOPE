@@ -10,8 +10,8 @@ from common.storage import EvidenceStorage
 class EquipmentCheckIn(models.Model):
     equipment = models.ForeignKey(Equipment, on_delete=models.PROTECT, related_name="checkins")
     operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="equipment_checkins")
-    hour_meter_start = models.DecimalField(max_digits=12, decimal_places=2)
-    hour_meter_end = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    hour_meter_start = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    hour_meter_end = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     checked_in_at = models.DateTimeField(auto_now_add=True)
     closed_at = models.DateTimeField(null=True, blank=True)
 

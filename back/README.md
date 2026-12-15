@@ -615,7 +615,7 @@ curl -X POST "$BASE/api/catalog/checklists/" -H "$AUTH" \
 | --- | --- | --- |
 | `GET`, `POST` | `/api/inspections/checkins/` | Consulta o inicia el uso de un equipo. |
 | `GET` | `/api/inspections/checkins/{id}/` | Consulta un check-in. |
-| `POST` | `/api/inspections/checkins/{id}/close/` | Cierra el check-in del operario autenticado. Body: `{"hour_meter_end": 125.5}`. |
+| `POST` | `/api/inspections/checkins/{id}/close/` | Cierra el check-in del operario autenticado. Body opcional: `{"hour_meter_end": 125.5}`. |
 | `GET`, `POST` | `/api/inspections/records/` | Lista o registra inspecciones. |
 | `GET`, `PATCH`, `DELETE` | `/api/inspections/records/{id}/` | Consulta, cambia el estado o elimina una inspección según permisos. |
 
@@ -633,10 +633,12 @@ curl -X POST "$BASE/api/inspections/checkins/10/close/" -H "$AUTH" \
     -d '{"hour_meter_end":125.5}'
 ```
 
+También se puede cerrar sin enviar `hour_meter_end` (o enviándolo como `null`); en ese caso no se guarda una lectura final.
+
 El operario autenticado se guarda como `performed_by`. Si el tipo de equipo
 requiere una licencia, el usuario debe tenerla en `licenses`; de lo contrario
 el check-in y la inspección responden `400` con un mensaje explicativo.
-La fecha y hora del check-in las asigna el servidor. La lectura final del
+La fecha y hora del check-in las asigna el servidor. Si se registra, la lectura final del
 horómetro debe ser igual o mayor que la inicial. Las respuestas de inspección
 usan `complies`, `does_not_comply` o `not_applicable`; se exige una respuesta
 por cada ítem de la lista vigente.
@@ -751,9 +753,13 @@ curl "$BASE/api/maintenance/equipment/CAM-01/history/?date_from=2026-01-01&maint
 | `GET` | `/api/docs/` | Abrir Swagger UI. |
 | `GET` | `/admin/` | Consola administrativa de Django. |
 
-Los archivos cargados se sirven desde `/media/` únicamente cuando
-`DJANGO_DEBUG=True`. En producción se recomienda configurar el servidor web o
-el almacenamiento de objetos para servir `MEDIA_ROOT` de forma segura.
+Las evidencias se guardan localmente en `MEDIA_ROOT` si Supabase Storage no está
+configurado. Para conservarlas fuera del sistema de archivos efímero del host,
+crea un bucket privado en Supabase Storage y configura en el backend:
+`SUPABASE_URL`, `SUPABASE_SECRET_KEY` (clave secreta de servidor) y
+`SUPABASE_BUCKET`. No expongas la clave en el frontend.
+La API devuelve URLs firmadas con una hora de vigencia para ver o descargar las
+evidencias. El almacenamiento local continúa disponible para desarrollo.
 
 Las modificaciones de equipos conservan usuario y fecha mediante el historial
 de `django-simple-history`.

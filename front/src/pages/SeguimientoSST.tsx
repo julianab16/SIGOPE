@@ -291,6 +291,7 @@ export default function SeguimientoSST({ puedeGestionar = true }: { puedeGestion
             <h3 className="font-black">Crear acción de seguimiento</h3>
             <textarea required maxLength={3000} value={accion.description} onChange={(e) => setAccion({ ...accion, description: e.target.value })} className={`${input} min-h-20 w-full border-slate-200 py-3`} placeholder="Acción correctiva o preventiva" />
             <Field label="Responsable"><select required value={accion.responsible} onChange={(e) => setAccion({ ...accion, responsible: e.target.value })} className={`${input} w-full border-slate-200`}><option value="">Selecciona un responsable</option>{responsables.map((responsable) => <option key={responsable.id} value={responsable.id}>{responsable.name} · {responsable.role}</option>)}</select></Field>
+            {responsables.length === 0 && <p className="text-sm text-slate-500">No hay usuarios activos con rol Jefe de Taller para asignar.</p>}
             <Field label="Fecha de compromiso"><input required type="date" value={accion.commitment_date} onChange={(e) => setAccion({ ...accion, commitment_date: e.target.value })} className={`${input} w-full border-slate-200`} /></Field>
             <button disabled={guardando || responsables.length === 0} className={`${btnPrimary} w-full`}>{guardando ? "Guardando..." : "Agregar acción"}</button>
           </form>

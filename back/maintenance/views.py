@@ -193,6 +193,9 @@ class MaintenanceViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=("get",), url_path="responsibles")
     def responsibles(self, request):
         users = User.objects.filter(is_active=True).order_by("full_name")
+        role = request.query_params.get("role")
+        if role:
+            users = users.filter(role=role)
         return Response(MaintenanceResponsibleSerializer(users, many=True).data)
 
     @action(detail=True, methods=("post",))

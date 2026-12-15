@@ -101,8 +101,8 @@ export type CheckIn = {
   iniciadoEn: string;
   finalizadoEn: string | null;
   listaId: string | null;
-  /** Inspección hecha en este uso: pendiente de envío hasta registrar el horómetro final. */
-  inspeccion: (ResultadoInspeccion & { pendiente: boolean }) | null;
+  /** Inspección ligada a este uso; `pendiente` indica que todavía no se ha completado. */
+  inspeccion: (ResultadoInspeccion & { pendiente: boolean; completa: boolean; respuestas: number; totalItems: number }) | null;
 };
 
 export type ListaOperativa = {

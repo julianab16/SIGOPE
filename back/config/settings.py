@@ -2,6 +2,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
@@ -109,6 +110,17 @@ MEDIA_ROOT = Path(env("DJANGO_MEDIA_ROOT", default=str(BASE_DIR / "media")))
 # se publican en /media/evidence/. Los documentos asociados NO se publican: solo se
 # entregan por sus endpoints protegidos de /api/suite/documents/.
 SERVE_EVIDENCE_FILES = env.bool("DJANGO_SERVE_EVIDENCE_FILES", default=True)
+SUPABASE_URL = env("SUPABASE_URL", default="")
+SUPABASE_SECRET_KEY = env(
+    "SUPABASE_SECRET_KEY",
+    default=env("SUPABASE_SERVICE_ROLE_KEY", default=""),
+)
+SUPABASE_BUCKET = env("SUPABASE_BUCKET", default="")
+SUPABASE_STORAGE_ENABLED = bool(SUPABASE_URL or SUPABASE_SECRET_KEY or SUPABASE_BUCKET)
+if SUPABASE_STORAGE_ENABLED and not all((SUPABASE_URL, SUPABASE_SECRET_KEY, SUPABASE_BUCKET)):
+    raise ImproperlyConfigured(
+        "SUPABASE_URL, SUPABASE_SECRET_KEY y SUPABASE_BUCKET son necesarios para Supabase Storage."
+    )
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 REST_FRAMEWORK = {

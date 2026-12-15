@@ -23,9 +23,10 @@ from maintenance.models import Maintenance, MaintenanceStatusHistory
 from operational_reports.models import Incident, News
 from inspections.models import Inspection, InspectionResponse
 
-from .models import AssociatedDocument, CriticalAlert, NewsEvaluation, NewsTypeCatalog, Notification, SeverityCatalog, SSTTracking, SystemParameter
+from .models import AssociatedDocument, CriticalAlert, NewsEvaluation, NewsTypeCatalog, Notification, SeverityCatalog, SSTAction, SSTTracking, SystemParameter
 
 
+@override_settings(SUPABASE_STORAGE_ENABLED=False)
 class OperationsSuiteApiTests(APITestCase):
     def setUp(self):
         media_dir = tempfile.TemporaryDirectory()
@@ -436,6 +437,18 @@ class OperationsSuiteApiTests(APITestCase):
             severity=Incident.Severity.HIGH,
         )
         self.client.force_authenticate(self.sst)
+
+        invalid_action = self.client.post(
+            f"/api/suite/sst/reports/incident/{incident.pk}/tracking/actions/",
+            {
+                "description": "Asignación a un operario no permitida",
+                "responsible": self.operario.pk,
+                "commitment_date": str(date.today() + timedelta(days=3)),
+            },
+            format="json",
+        )
+        self.assertEqual(invalid_action.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(SSTAction.objects.count(), 0)
 
         obs_resp = self.client.post(
             f"/api/suite/sst/reports/incident/{incident.pk}/tracking/observations/",
@@ -1114,6 +1127,29 @@ class OperationsSuiteApiTests(APITestCase):
         custom_type = self.client.get("/api/suite/statistics/sst/?tipo=derrame_quimico")
         self.assertEqual(custom_type.status_code, status.HTTP_200_OK)
         self.assertEqual(custom_type.data["news"]["total"], 1)
+
+    def test_hu35_and_hu36_statistics_reject_invalid_filters(self):
+        self.client.force_authenticate(self.sst)
+        invalid_sst_filters = (
+            "/api/suite/statistics/sst/?fecha_desde=no-es-fecha",
+            "/api/suite/statistics/sst/?fecha_desde=2026-12-20&fecha_hasta=2026-12-01",
+            "/api/suite/statistics/sst/?equipo=EQUIPO-INEXISTENTE",
+            "/api/suite/statistics/sst/?tipo=tipo-inexistente",
+            "/api/suite/statistics/sst/?severidad=severidad-inexistente",
+        )
+        for url in invalid_sst_filters:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.force_authenticate(self.jefe)
+        invalid_maintenance_filters = (
+            "/api/suite/statistics/maintenance/?fecha_hasta=ayer",
+            "/api/suite/statistics/maintenance/?fecha_desde=2026-12-20&fecha_hasta=2026-12-01",
+            "/api/suite/statistics/maintenance/?equipo=EQUIPO-INEXISTENTE",
+        )
+        for url in invalid_maintenance_filters:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_hu36_maintenance_statistics_use_status_history_for_average_duration(self):
         today = timezone.localdate()

@@ -59,6 +59,14 @@ export default function App() {
   useEffect(() => alVencerSesion(() => { setSesion(null); setExpirada(true); }), []);
 
   useEffect(() => {
+    let vigente = true;
+    void api.auth.restaurar().then((restaurada) => {
+      if (vigente && restaurada) setSesion(restaurada);
+    });
+    return () => { vigente = false; };
+  }, []);
+
+  useEffect(() => {
     if (!sesion || usaDatosDePrueba) return;
     let vigente = true;
     suiteApi.parameters.get()

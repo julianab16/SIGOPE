@@ -1,11 +1,8 @@
 // Operación del operario, pensada para usarse fácil desde el celular:
 //   1. Elige el vehículo (primero ve los disponibles y el que ya tiene en uso).
-//   2. Panel del vehículo: datos, horómetro inicial y final juntos.
-//      "Revisar vehículo" registra el uso y abre la inspección.
+//   2. Indica si el horómetro cumple; «Cumple» conserva el registro inicial y «No cumple» omite ambos horómetros.
 //   3. Inspección: Cumple / No cumple / No aplica. Puede leer ítems y dictar observaciones.
-//      "Finalizar inspección" la guarda en el servidor SIN enviarla.
-//   4. Al terminar, en el panel del vehículo puede ingresar el horómetro final y, si
-//      quiere, la observación final (general_notes); "Enviar inspección" cierra el uso y la envía.
+//   4. Al terminar, los usos con horómetro cumplido pueden registrar el final; los que no cumplen cierran sin leerlo.
 import { useEffect, useMemo, useRef, useState } from "react";
 import CargaEvidencias from "../components/CargaEvidencias";
 import { Cargando, Icon, Status, btnGhost, btnPrimary, card, input, textoError } from "../components/ui";
@@ -55,6 +52,18 @@ const hora = (valor: string) => new Date(valor).toLocaleString("es-CO", { dateSt
 const lectura = (texto: string) => (texto.trim() === "" ? NaN : Number(texto.replace(",", ".")));
 const horas = (valor: string) => valor.trim() ? String(Number(valor)) : "";
 
+type EstadoHorometro = "cumple" | "no_cumple";
+const claveEstadoHorometro = (checkinId: number) => `sigope:horometro:${checkinId}`;
+const leerEstadoHorometro = (checkinId: number): EstadoHorometro | null => {
+  try {
+    const valor = sessionStorage.getItem(claveEstadoHorometro(checkinId));
+    return valor === "cumple" || valor === "no_cumple" ? valor : null;
+  } catch { return null; }
+};
+const guardarEstadoHorometro = (checkinId: number, estado: EstadoHorometro) => {
+  try { sessionStorage.setItem(claveEstadoHorometro(checkinId), estado); } catch { /* La navegación sigue funcionando si el navegador bloquea storage. */ }
+};
+
 export default function OperacionOperario({ puedeReportar = false }: { puedeReportar?: boolean }) {
   const [equipos, setEquipos] = useState<Equipo[] | null>(null);
   const [usos, setUsos] = useState<CheckIn[]>([]);
@@ -68,25 +77,36 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
   const [inicial, setInicial] = useState("");
   const [final, setFinal] = useState("");
   const [observacion, setObservacion] = useState(""); // observación final: se escribe en el panel y se envía con el horómetro final
+  const [estadoHorometro, setEstadoHorometro] = useState<EstadoHorometro | null>(null);
   const [cargando, setCargando] = useState(true);
   const [guardando, setGuardando] = useState(false);
   const [error, setError] = useState("");
 
   const recargar = async () => {
     const [disponibles, todos] = await Promise.all([api.operacion.equiposDisponibles(), api.operacion.checkins()]);
+    const abiertos = todos.filter((c) => !c.finalizadoEn);
     setEquipos(disponibles);
-    setUsos(todos.filter((c) => !c.finalizadoEn));
+    setUsos(abiertos);
+    setUso((actual) => actual ? abiertos.find((checkin) => checkin.id === actual.id) ?? actual : actual);
   };
   useEffect(() => { recargar().catch((e) => setError(textoError(e))).finally(() => setCargando(false)); }, []);
 
+  useEffect(() => {
+    const intervalo = window.setInterval(() => {
+      void recargar().catch((e) => setError(textoError(e)));
+    }, 30_000);
+    return () => window.clearInterval(intervalo);
+  }, []);
+
   const volverAEquipos = async () => {
-    setVista("equipos"); setEquipo(null); setUso(null); setLista(null); setError(""); setInicial(""); setFinal(""); setObservacion("");
+    setVista("equipos"); setEquipo(null); setUso(null); setLista(null); setEstadoHorometro(null); setError(""); setInicial(""); setFinal(""); setObservacion("");
     window.scrollTo({ top: 0 });
     await recargar().catch((e) => setError(textoError(e)));
   };
   const abrirVehiculo = async (e: Equipo | null, abierto: CheckIn | null) => {
     setError(""); setFinal(""); setObservacion(""); setLista(null); setBorrador(borradorVacio());
     setUso(abierto); setInicial(abierto ? horas(abierto.horometroInicial) : "");
+    setEstadoHorometro(abierto ? (leerEstadoHorometro(abierto.id) ?? "cumple") : null);
     setVista("vehiculo"); window.scrollTo({ top: 0 });
     if (e) setEquipo(e);
     else if (abierto) { setEquipo(null); setEquipo(await api.operacion.equipo(abierto.codigoEquipo).catch(() => null)); }
@@ -108,6 +128,14 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
       });
       setLista(checklist);
       setBorrador({ respuestas, notas });
+      setUso((actual) => actual?.inspeccion ? {
+        ...actual,
+        inspeccion: {
+          ...actual.inspeccion,
+          respuestas: detalle.responses.length,
+          totalItems: checklist.secciones.reduce((total, seccion) => total + seccion.items.length, 0),
+        },
+      } : actual);
       setInspeccionId(uso.inspeccion.id);
       setModoInspeccion("asistido");
       setVista("inspeccion"); window.scrollTo({ top: 0 });
@@ -115,19 +143,47 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     finally { setGuardando(false); }
   };
 
-  // Paso 2 → 3: registra el uso (con el horómetro inicial) y abre la lista de inspección.
-  const iniciarInspeccion = async (modo: "estandar" | "asistido" = "estandar") => {
+  // Paso 2 → 3: «Cumple» conserva el registro inicial; «No cumple» inicia el check-in sin horómetros.
+  const iniciarInspeccion = async (modo: "estandar" | "asistido" = "estandar", estado: EstadoHorometro = "cumple") => {
     const codigo = uso?.codigoEquipo ?? equipo?.codigo;
     if (!codigo) return;
-    setError(""); setGuardando(true);
+    setError("");
+
+    if (estado === "cumple") {
+      const textoInicial = uso?.horometroInicial?.trim() || inicial.trim();
+      if (!textoInicial) {
+        setError("Debes ingresar el valor inicial del horómetro para iniciar la inspección.");
+        return;
+      }
+      const valorInicial = lectura(textoInicial);
+      if (!Number.isFinite(valorInicial) || valorInicial < 0) {
+        setError("El horómetro inicial debe ser un número no negativo.");
+        return;
+      }
+    }
+
+    setGuardando(true);
     try {
       let actual = uso;
       if (!actual) {
-        const valor = lectura(inicial);
-        if (inicial.trim() && (!Number.isFinite(valor) || valor < 0)) { setError("El horómetro inicial debe ser un número no negativo."); return; }
-        actual = await api.operacion.iniciarCheckin(codigo, Number.isFinite(valor) ? valor : null);
+        const abiertos = await api.operacion.checkins();
+        actual = abiertos.find((checkin) => checkin.codigoEquipo === codigo && !checkin.finalizadoEn) ?? null;
+
+        if (!actual) {
+          const valor = estado === "no_cumple" ? NaN : lectura(inicial);
+          if (estado === "cumple" && inicial.trim() && (!Number.isFinite(valor) || valor < 0)) { setError("El horómetro inicial debe ser un número no negativo."); return; }
+          try {
+            actual = await api.operacion.iniciarCheckin(codigo, estado === "cumple" && Number.isFinite(valor) ? valor : null);
+          } catch (e) {
+            const abiertosActualizados = await api.operacion.checkins();
+            actual = abiertosActualizados.find((checkin) => checkin.codigoEquipo === codigo && !checkin.finalizadoEn) ?? null;
+            if (!actual) throw e;
+          }
+        }
         setUso(actual);
       }
+      setEstadoHorometro(estado);
+      guardarEstadoHorometro(actual.id, estado);
       const checklist = await api.operacion.listaParaEquipo(codigo);
       setLista(checklist);
       setModoInspeccion(modo);
@@ -174,6 +230,14 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     setError(""); setGuardando(true);
     try {
       await api.operacion.guardarRespuestaInspeccion(inspeccionId, respuesta);
+      const detalle = await api.operacion.detalleInspeccion(inspeccionId);
+      setUso((actual) => actual?.inspeccion ? {
+        ...actual,
+        inspeccion: {
+          ...actual.inspeccion,
+          respuestas: detalle.responses.length,
+        },
+      } : actual);
       return true;
     } catch (e) {
       setError(textoError(e));
@@ -181,13 +245,16 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     } finally { setGuardando(false); }
   };
 
-  // Paso 4: horómetro final opcional + envío.
+  // Paso 4: horómetro final opcional solo cuando la selección inicial fue «Cumple».
   const enviar = async () => {
     if (!uso) return;
-    const valor = final.trim() ? lectura(final) : null;
+    const omitirHorometro = estadoHorometro === "no_cumple";
+    const valor = omitirHorometro ? null : final.trim() ? lectura(final) : null;
     if (valor !== null && !Number.isFinite(valor)) return setError("El horómetro final debe ser un número no negativo.");
-    const inicialRegistrado = lectura(uso.horometroInicial);
-    if (valor !== null && Number.isFinite(inicialRegistrado) && valor < inicialRegistrado) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
+    if (!omitirHorometro) {
+      const inicialRegistrado = lectura(uso.horometroInicial);
+      if (valor !== null && Number.isFinite(inicialRegistrado) && valor < inicialRegistrado) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
+    }
     setError(""); setGuardando(true);
     try { await api.operacion.cerrarCheckin(uso.id, valor, observacion.trim()); setVista("enviada"); window.scrollTo({ top: 0 }); }
     catch (e) { setError(textoError(e)); }
@@ -229,25 +296,40 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
           {uso ? <Status type="warn">En uso</Status> : <Status type="ok">Disponible</Status>}
         </div>
 
-        <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
-          <Horometro titulo="Horómetro inicial (opcional)" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Puedes dejarlo vacío y continuar.` : "Si no puedes leerlo ahora, déjalo vacío y continúa con la inspección."}
-            valor={inicial} onCambio={setInicial} bloqueado={!!uso} />
-          <Horometro titulo="Horómetro final (opcional)" ayuda={insp?.completa ? "Si lo registras, debe ser igual o mayor que el inicial." : "Se habilita al completar la inspección"}
-            valor={final} onCambio={setFinal} bloqueado={!insp?.completa} />
-        </div>
+        {!uso && estadoHorometro === null ? (
+          <SeleccionHorometro guardando={guardando} onCumple={() => setEstadoHorometro("cumple")} onNoCumple={() => setEstadoHorometro("no_cumple")} />
+        ) : estadoHorometro === "no_cumple" ? (
+          <div className="px-5 py-8 sm:px-6 sm:py-8">
+            <div className="flex items-center justify-between gap-4 rounded-2xl border-2 border-red-200 bg-red-50 p-4">
+              <div><p className="text-sm font-black text-red-700">Horómetro</p><p className="mt-1 text-base font-bold text-slate-700">No cumple</p></div>
+              <Status type="danger">Sin registro</Status>
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
+            <Horometro titulo="Horómetro inicial" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Debes ingresar el valor inicial.` : "Debes ingresar el valor inicial para iniciar la inspección."}
+              valor={inicial} onCambio={setInicial} bloqueado={!!uso} />
+            <Horometro titulo="Horómetro final (opcional)" ayuda={insp?.completa ? "Si lo registras, debe ser igual o mayor que el inicial." : "Se habilita al completar la inspección"}
+              valor={final} onCambio={setFinal} bloqueado={!insp?.completa} />
+          </div>
+        )}
 
         <div className="border-t border-slate-200 bg-slate-50 p-5 sm:p-6">
-          {!insp ? <>
+          {!insp ? estadoHorometro === null ? <p className="text-center text-sm font-semibold text-slate-500">Selecciona el estado del horómetro para continuar.</p> : <>
             {aviso}
             {modoAsistidoDisponible
               ? <div className="grid gap-3 sm:grid-cols-2">
-                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar")} className={`${btnGhost} min-h-16 text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Inspección estándar"}</button>
-                <button disabled={guardando} onClick={() => iniciarInspeccion("asistido")} className={`${btnPrimary} min-h-16 text-lg`}><Icon name="mic" size={22} />{guardando ? "Abriendo…" : "Modo asistido por voz"}</button>
+                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar", estadoHorometro)} className={`${btnGhost} min-h-16 text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Inspección estándar"}</button>
+                <button disabled={guardando} onClick={() => iniciarInspeccion("asistido", estadoHorometro)} className={`${btnPrimary} min-h-16 text-lg`}><Icon name="mic" size={22} />{guardando ? "Abriendo…" : "Modo asistido por voz"}</button>
               </div>
               : <>
                 <p className="mb-3 rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-800">El modo asistido requiere un sitio seguro (HTTPS o localhost), lectura en voz alta y reconocimiento de voz. Este navegador no cumple esos requisitos; puedes continuar con la inspección estándar.</p>
-                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar")} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Iniciar inspección estándar"}</button>
+                <button disabled={guardando} onClick={() => iniciarInspeccion("estandar", estadoHorometro)} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="clipboard" size={22} />{guardando ? "Abriendo…" : "Iniciar inspección estándar"}</button>
               </>}
+            {puedeReportar && <div className="mt-3 grid gap-3 border-t border-slate-200 pt-4 sm:grid-cols-2">
+              <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(codigo)}&tipo=novedad`; }} className={`${btnGhost} min-h-14`}>Registrar novedad</button>
+              <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(codigo)}&tipo=incidente`; }} className={`${btnGhost} min-h-14`}>Registrar incidente</button>
+            </div>}
           </> : insp.pendiente && !insp.completa ? <>
             {aviso}
             <div className="rounded-xl bg-amber-50 p-4 text-amber-900">
@@ -258,7 +340,7 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
           </> : <>
             <div className={`rounded-xl p-4 ${insp.esCritica ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>
               <p className="flex items-center gap-2 text-lg font-black"><Icon name={insp.esCritica ? "warning" : "check"} />Inspección terminada</p>
-              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará al cerrar el uso del equipo." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que lo cierres."}</p>
+              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará al cerrar el uso del vehículo." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que lo cierres."}</p>
               {insp.esCritica && <p className="mt-1 text-sm font-semibold">{insp.pendiente ? "La inspección quedará guardada y se enviará al cerrar el uso." : "La alerta crítica ya fue generada. El uso del vehículo sigue abierto hasta cerrarlo."}</p>}
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4"><p className="text-sm font-black">Fotos o documentos (opcional)</p><CargaEvidencias key={`inspection-${insp.id}`} tipo="inspection" idRegistro={insp.id} /></div>
@@ -268,12 +350,8 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
             </label>
             {aviso}
             <button disabled={guardando} onClick={enviar} className={`${btnPrimary} mt-4 h-16 w-full text-lg`}><Icon name="arrow" size={22} />{guardando ? "Enviando…" : "Enviar inspección"}</button>
-            {!final.trim() && <p className="mt-2 text-center text-sm font-semibold text-slate-500">Puedes dejar el horómetro final vacío y cerrar el uso igualmente.</p>}
+            {!final.trim() && estadoHorometro !== "no_cumple" && <p className="mt-2 text-center text-sm font-semibold text-slate-500">Puedes dejar el horómetro final vacío y cerrar el uso igualmente.</p>}
           </>}
-          {puedeReportar && uso && <div className="mt-5 grid gap-2 border-t border-slate-200 pt-4 sm:grid-cols-2">
-            <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(uso.codigoEquipo)}&tipo=novedad`; }} className={btnGhost}>Reportar una novedad</button>
-            <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(uso.codigoEquipo)}&tipo=incidente`; }} className={btnGhost}>Reportar un incidente</button>
-          </div>}
         </div>
       </section>
     </div>;
@@ -324,8 +402,9 @@ function InspeccionAsistida({ lista, codigo, borrador, setBorrador, guardando, a
   onVolver: () => void; onFinalizar: () => void;
 }) {
   const items = lista.secciones.flatMap((seccion) => seccion.items.map((item) => ({ ...item, seccion: seccion.titulo })));
-  const [indice, setIndice] = useState(0);
-  const [resumen, setResumen] = useState(false);
+  const primerPendiente = items.findIndex((actual) => !borrador.respuestas[actual.id]);
+  const [indice, setIndice] = useState(primerPendiente >= 0 ? primerPendiente : 0);
+  const [resumen, setResumen] = useState(items.length > 0 && primerPendiente === -1);
   const [mensaje, setMensaje] = useState("");
   const [escuchando, setEscuchando] = useState(false);
   const reconocimiento = useRef<SpeechRecognitionLike | null>(null);
@@ -428,7 +507,7 @@ function InspeccionAsistida({ lista, codigo, borrador, setBorrador, guardando, a
           <p className="mt-2 text-xs text-slate-500">El audio se procesa en el navegador y no se envía al backend.</p>
         </div>}
         <div className="mt-6 grid grid-cols-2 gap-3">
-          <button type="button" disabled={indice === 0 || guardando} onClick={() => { setIndice((actual) => actual - 1); window.speechSynthesis?.cancel(); }} className={`${btnGhost} min-h-14`}><Icon name="arrow" size={20} />Anterior</button>
+          <button type="button" disabled={indice === 0 || guardando} onClick={() => { setIndice((actual) => actual - 1); window.speechSynthesis?.cancel(); }} className={`${btnGhost} min-h-14`}><Icon name="arrow" size={20} className="rotate-180" />Anterior</button>
           <button type="button" disabled={guardando} onClick={guardarYContinuar} className={`${btnPrimary} min-h-14`}>{guardando ? "Guardando…" : indice === items.length - 1 ? "Revisar resumen" : "Guardar y continuar"}<Icon name="arrow" size={20} /></button>
         </div>
         <p className="mt-3 text-center text-xs font-semibold text-slate-500">{respondidos} respuestas guardadas de {items.length}. Puedes volver al ítem anterior.</p>
@@ -617,4 +696,19 @@ function InspeccionEstandar({ lista, codigo, borrador, setBorrador, guardando, a
     <button disabled={guardando} onClick={onFinalizar} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="check" size={22} />{guardando ? "Guardando…" : "Finalizar inspección"}</button>
     <p className="mt-2 text-center text-sm font-semibold text-slate-500">Todavía no se envía: se guarda y la envías al cerrar el uso del equipo.</p>
   </div>;
+}
+
+function SeleccionHorometro({ guardando, onCumple, onNoCumple }: { guardando: boolean; onCumple: () => void; onNoCumple: () => void }) {
+  return (
+    <fieldset className="px-5 pt-5 pb-12 sm:px-6 sm:pt-6 sm:pb-12">
+      <legend className="float-left w-full text-base font-black">Horómetro</legend>
+      <p className="clear-both pt-1 text-sm font-semibold text-slate-500">
+        Selecciona si el horómetro cumple las condiciones requeridas.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <button type="button" disabled={guardando} aria-pressed="false" onClick={onCumple} className="min-h-16 rounded-xl border-2 border-emerald-600 bg-white px-4 text-base font-black text-emerald-700 transition hover:bg-emerald-50">Cumple</button>
+        <button type="button" disabled={guardando} aria-pressed="false" onClick={onNoCumple} className="min-h-16 rounded-xl border-2 border-red-600 bg-white px-4 text-base font-black text-red-700 transition hover:bg-red-50">No cumple</button>
+      </div>
+    </fieldset>
+  );
 }

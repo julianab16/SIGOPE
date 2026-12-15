@@ -147,7 +147,22 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
   const iniciarInspeccion = async (modo: "estandar" | "asistido" = "estandar", estado: EstadoHorometro = "cumple") => {
     const codigo = uso?.codigoEquipo ?? equipo?.codigo;
     if (!codigo) return;
-    setError(""); setGuardando(true);
+    setError("");
+
+    if (estado === "cumple") {
+      const textoInicial = uso?.horometroInicial?.trim() || inicial.trim();
+      if (!textoInicial) {
+        setError("Debes ingresar el valor inicial del horómetro para iniciar la inspección.");
+        return;
+      }
+      const valorInicial = lectura(textoInicial);
+      if (!Number.isFinite(valorInicial) || valorInicial < 0) {
+        setError("El horómetro inicial debe ser un número no negativo.");
+        return;
+      }
+    }
+
+    setGuardando(true);
     try {
       let actual = uso;
       if (!actual) {
@@ -292,7 +307,7 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
           </div>
         ) : (
           <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
-            <Horometro titulo="Horómetro inicial (opcional)" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Puedes dejarlo vacío y continuar.` : "Si no puedes leerlo ahora, déjalo vacío y continúa."}
+            <Horometro titulo="Horómetro inicial" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Debes ingresar el valor inicial.` : "Debes ingresar el valor inicial para iniciar la inspección."}
               valor={inicial} onCambio={setInicial} bloqueado={!!uso} />
             <Horometro titulo="Horómetro final (opcional)" ayuda={insp?.completa ? "Si lo registras, debe ser igual o mayor que el inicial." : "Se habilita al completar la inspección"}
               valor={final} onCambio={setFinal} bloqueado={!insp?.completa} />
@@ -325,7 +340,7 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
           </> : <>
             <div className={`rounded-xl p-4 ${insp.esCritica ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>
               <p className="flex items-center gap-2 text-lg font-black"><Icon name={insp.esCritica ? "warning" : "check"} />Inspección terminada</p>
-              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará al cerrar el uso del equipo." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que lo cierres."}</p>
+              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará al cerrar el uso del vehículo." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que lo cierres."}</p>
               {insp.esCritica && <p className="mt-1 text-sm font-semibold">{insp.pendiente ? "La inspección quedará guardada y se enviará al cerrar el uso." : "La alerta crítica ya fue generada. El uso del vehículo sigue abierto hasta cerrarlo."}</p>}
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4"><p className="text-sm font-black">Fotos o documentos (opcional)</p><CargaEvidencias key={`inspection-${insp.id}`} tipo="inspection" idRegistro={insp.id} /></div>
@@ -337,10 +352,6 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
             <button disabled={guardando} onClick={enviar} className={`${btnPrimary} mt-4 h-16 w-full text-lg`}><Icon name="arrow" size={22} />{guardando ? "Enviando…" : "Enviar inspección"}</button>
             {!final.trim() && estadoHorometro !== "no_cumple" && <p className="mt-2 text-center text-sm font-semibold text-slate-500">Puedes dejar el horómetro final vacío y cerrar el uso igualmente.</p>}
           </>}
-          {puedeReportar && uso && <div className="mt-5 grid gap-2 border-t border-slate-200 pt-4 sm:grid-cols-2">
-            <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(uso.codigoEquipo)}&tipo=novedad`; }} className={btnGhost}>Reportar una novedad</button>
-            <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(uso.codigoEquipo)}&tipo=incidente`; }} className={btnGhost}>Reportar un incidente</button>
-          </div>}
         </div>
       </section>
     </div>;

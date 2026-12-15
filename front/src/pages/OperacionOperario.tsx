@@ -4,7 +4,7 @@
 //      "Revisar vehículo" registra el uso y abre la inspección.
 //   3. Inspección: Cumple / No cumple / No aplica. Puede leer ítems y dictar observaciones.
 //      "Finalizar inspección" la guarda en el servidor SIN enviarla.
-//   4. Al terminar la jornada, en el panel del vehículo escribe el horómetro final y, si
+//   4. Al terminar, en el panel del vehículo puede ingresar el horómetro final y, si
 //      quiere, la observación final (general_notes); "Enviar inspección" cierra el uso y la envía.
 import { useEffect, useMemo, useRef, useState } from "react";
 import CargaEvidencias from "../components/CargaEvidencias";
@@ -181,13 +181,13 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     } finally { setGuardando(false); }
   };
 
-  // Paso 4: horómetro final + envío.
+  // Paso 4: horómetro final opcional + envío.
   const enviar = async () => {
     if (!uso) return;
-    const valor = lectura(final);
-    if (!Number.isFinite(valor)) return setError("Escribe el horómetro final: el número que marca el vehículo al terminar.");
+    const valor = final.trim() ? lectura(final) : null;
+    if (valor !== null && !Number.isFinite(valor)) return setError("El horómetro final debe ser un número no negativo.");
     const inicialRegistrado = lectura(uso.horometroInicial);
-    if (Number.isFinite(inicialRegistrado) && valor < inicialRegistrado) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
+    if (valor !== null && Number.isFinite(inicialRegistrado) && valor < inicialRegistrado) return setError(`El horómetro final no puede ser menor que el inicial (${horas(uso.horometroInicial)}).`);
     setError(""); setGuardando(true);
     try { await api.operacion.cerrarCheckin(uso.id, valor, observacion.trim()); setVista("enviada"); window.scrollTo({ top: 0 }); }
     catch (e) { setError(textoError(e)); }
@@ -201,7 +201,7 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
     <section className={`${card} p-6 text-center sm:p-10`}>
       <span className="mx-auto grid size-16 place-items-center rounded-full bg-emerald-100 text-emerald-700"><Icon name="check" size={32} /></span>
       <h2 className="mt-4 text-2xl font-black">Inspección enviada</h2>
-      <p className="mt-2 text-base text-slate-600">Se registró el horómetro final de {uso?.codigoEquipo} y se envió la inspección. ¡Gracias!</p>
+      <p className="mt-2 text-base text-slate-600">Se cerró el uso del equipo {uso?.codigoEquipo} y se envió la inspección. ¡Gracias!</p>
       <button onClick={volverAEquipos} className={`${btnPrimary} mt-6 h-14 w-full text-base`}>Volver a los vehículos</button>
     </section>
   </div>;
@@ -232,7 +232,7 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
         <div className="grid gap-4 p-5 sm:grid-cols-2 sm:p-6">
           <Horometro titulo="Horómetro inicial (opcional)" ayuda={uso ? `Registrado ${uso.horometroInicial ? `${horas(uso.horometroInicial)} h · ` : ""}${hora(uso.iniciadoEn)}` : equipo?.horometro ? `Última lectura conocida: ${equipo.horometro} h. Puedes dejarlo vacío y continuar.` : "Si no puedes leerlo ahora, déjalo vacío y continúa con la inspección."}
             valor={inicial} onCambio={setInicial} bloqueado={!!uso} />
-          <Horometro titulo="Horómetro final" ayuda={insp?.completa ? "Escríbelo al terminar la jornada" : "Se habilita al completar la inspección"}
+          <Horometro titulo="Horómetro final (opcional)" ayuda={insp?.completa ? "Si lo registras, debe ser igual o mayor que el inicial." : "Se habilita al completar la inspección"}
             valor={final} onCambio={setFinal} bloqueado={!insp?.completa} />
         </div>
 
@@ -258,8 +258,8 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
           </> : <>
             <div className={`rounded-xl p-4 ${insp.esCritica ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>
               <p className="flex items-center gap-2 text-lg font-black"><Icon name={insp.esCritica ? "warning" : "check"} />Inspección terminada</p>
-              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará cuando escribas el horómetro final." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que escribas el horómetro final."}</p>
-              {insp.esCritica && <p className="mt-1 text-sm font-semibold">{insp.pendiente ? "La inspección quedará guardada y se enviará con el horómetro final." : "La alerta crítica ya fue generada. El uso del vehículo sigue abierto hasta registrar el horómetro final."}</p>}
+              <p className="mt-1 text-base font-semibold">{insp.esCritica ? "Hay ítems críticos que NO cumplen. No operes el vehículo y avisa al jefe de taller." : insp.pendiente ? "Está guardada. Se enviará al cerrar el uso del equipo." : "La inspección ya está registrada. El uso del vehículo sigue abierto hasta que lo cierres."}</p>
+              {insp.esCritica && <p className="mt-1 text-sm font-semibold">{insp.pendiente ? "La inspección quedará guardada y se enviará al cerrar el uso." : "La alerta crítica ya fue generada. El uso del vehículo sigue abierto hasta cerrarlo."}</p>}
             </div>
             <div className="mt-4 rounded-xl border border-slate-200 bg-white p-4"><p className="text-sm font-black">Fotos o documentos (opcional)</p><CargaEvidencias key={`inspection-${insp.id}`} tipo="inspection" idRegistro={insp.id} /></div>
             <label className="mt-4 block rounded-xl border border-slate-200 bg-white p-4">
@@ -267,8 +267,8 @@ export default function OperacionOperario({ puedeReportar = false }: { puedeRepo
               <textarea value={observacion} onChange={(e) => setObservacion(e.target.value)} className={`${input} mt-2 min-h-24 w-full resize-y border-slate-200 py-3 text-base`} placeholder="Ej. No se usó el vehículo por las fallas encontradas; el horómetro final es igual al inicial" />
             </label>
             {aviso}
-            <button disabled={guardando || !final.trim()} onClick={enviar} className={`${btnPrimary} mt-4 h-16 w-full text-lg`}><Icon name="arrow" size={22} />{guardando ? "Enviando…" : "Enviar inspección"}</button>
-            {!final.trim() && <p className="mt-2 text-center text-sm font-semibold text-slate-500">Escribe el horómetro final para poder enviar.</p>}
+            <button disabled={guardando} onClick={enviar} className={`${btnPrimary} mt-4 h-16 w-full text-lg`}><Icon name="arrow" size={22} />{guardando ? "Enviando…" : "Enviar inspección"}</button>
+            {!final.trim() && <p className="mt-2 text-center text-sm font-semibold text-slate-500">Puedes dejar el horómetro final vacío y cerrar el uso igualmente.</p>}
           </>}
           {puedeReportar && uso && <div className="mt-5 grid gap-2 border-t border-slate-200 pt-4 sm:grid-cols-2">
             <button onClick={() => { location.hash = `reportes-operario?equipo=${encodeURIComponent(uso.codigoEquipo)}&tipo=novedad`; }} className={btnGhost}>Reportar una novedad</button>
@@ -403,7 +403,7 @@ function InspeccionAsistida({ lista, codigo, borrador, setBorrador, guardando, a
       </div>)}</div>
       <div className="mt-5">{aviso}</div>
       <button disabled={guardando} onClick={onFinalizar} className={`${btnPrimary} mt-2 min-h-16 w-full text-lg`}><Icon name="check" size={22} />{guardando ? "Guardando…" : "Guardar inspección"}</button>
-      <p className="mt-2 text-center text-sm font-semibold text-slate-500">Al confirmar, la inspección queda registrada. El uso se cierra al ingresar el horómetro final.</p>
+      <p className="mt-2 text-center text-sm font-semibold text-slate-500">Al confirmar, la inspección queda registrada. Puedes cerrar el uso sin ingresar el horómetro final.</p>
     </section>
   </div>;
 
@@ -597,7 +597,6 @@ function InspeccionEstandar({ lista, codigo, borrador, setBorrador, guardando, a
       <h2 className="text-lg font-black">Inspección asistida por voz</h2>
       <p className="mt-1 text-sm font-medium text-slate-600">Dicta las observaciones de los ítems que no cumplen. Revisa y edita el texto reconocido antes de finalizar.</p>
       {avisoVoz && <p role="status" className="mt-3 rounded-lg bg-amber-50 p-3 text-sm font-semibold text-amber-800">{avisoVoz}</p>}
-      <p className="mt-2 text-xs font-medium text-slate-500">El micrófono solo se activa al dictar; el audio no se envía al backend ni se guarda en la inspección. El proveedor de voz puede procesarlo según el navegador.</p>
     </section>
     {items.length === 0 && <p className={`${card} p-6 text-base font-semibold text-slate-500`}>La lista de este vehículo no tiene ítems. Avisa al administrador.</p>}
     <div className="space-y-5">{lista.secciones.map((s, si) => <section key={`${s.titulo}-${si}`} className={`${card} overflow-hidden`}>
@@ -616,6 +615,6 @@ function InspeccionEstandar({ lista, codigo, borrador, setBorrador, guardando, a
 
     <div className="mt-5">{aviso}</div>
     <button disabled={guardando} onClick={onFinalizar} className={`${btnPrimary} h-16 w-full text-lg`}><Icon name="check" size={22} />{guardando ? "Guardando…" : "Finalizar inspección"}</button>
-    <p className="mt-2 text-center text-sm font-semibold text-slate-500">Todavía no se envía: se guarda y la envías al final de la jornada con el horómetro final.</p>
+    <p className="mt-2 text-center text-sm font-semibold text-slate-500">Todavía no se envía: se guarda y la envías al cerrar el uso del equipo.</p>
   </div>;
 }

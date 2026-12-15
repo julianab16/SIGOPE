@@ -68,7 +68,9 @@ class CheckInSerializer(serializers.ModelSerializer):
 
 
 class CheckInCloseSerializer(serializers.Serializer):
-    hour_meter_end = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=0)
+    hour_meter_end = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0, required=False, allow_null=True
+    )
     general_notes = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -77,9 +79,11 @@ class CheckInCloseSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         checkin = self.context["checkin"]
+        hour_meter_end = attrs.get("hour_meter_end")
         if (
-            checkin.hour_meter_start is not None
-            and attrs["hour_meter_end"] < checkin.hour_meter_start
+            hour_meter_end is not None
+            and checkin.hour_meter_start is not None
+            and hour_meter_end < checkin.hour_meter_start
         ):
             raise serializers.ValidationError(
                 {"hour_meter_end": "La lectura final debe ser igual o mayor a la inicial."}
@@ -227,7 +231,7 @@ class InspectionSerializer(serializers.ModelSerializer):
         equipment = checkin.equipment if checkin else attrs["equipment"]
         checklist = attrs["checklist"]
         if attrs.get("status") == Inspection.Status.IN_PROGRESS:
-            # Pendiente de envío: se envía sola al cerrar el uso con el horómetro final.
+            # Pendiente de envío: se envía al cerrar el uso del equipo.
             if not checkin:
                 raise serializers.ValidationError(
                     {"status": "Una inspección pendiente de envío debe estar ligada a un uso del equipo."}

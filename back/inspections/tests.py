@@ -545,6 +545,24 @@ class InspectionApiTests(APITestCase):
         self.assertEqual(closed.status_code, status.HTTP_200_OK, closed.data)
         self.assertIsNone(EquipmentCheckIn.objects.get(pk=created.data["id"]).hour_meter_start)
 
+    def test_checkin_can_close_without_final_hour_meter(self):
+        created = self.client.post(
+            "/api/inspections/checkins/",
+            {"equipment": self.equipment.identifier, "hour_meter_start": "10"},
+            format="json",
+        )
+
+        closed = self.client.post(
+            f"/api/inspections/checkins/{created.data['id']}/close/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(closed.status_code, status.HTTP_200_OK, closed.data)
+        checkin = EquipmentCheckIn.objects.get(pk=created.data["id"])
+        self.assertIsNone(checkin.hour_meter_end)
+        self.assertIsNotNone(checkin.closed_at)
+
     def test_equipment_cannot_have_two_open_checkins(self):
         EquipmentCheckIn.objects.create(
             equipment=self.equipment, operator=self.operator, hour_meter_start=Decimal("10")

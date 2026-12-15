@@ -148,7 +148,7 @@ class CheckInViewSet(viewsets.ModelViewSet):
                     "inspection": f"No se puede cerrar el uso: faltan {missing_count} respuestas de inspección."
                 })
         try:
-            checkin.hour_meter_end = cierre.validated_data["hour_meter_end"]
+            checkin.hour_meter_end = cierre.validated_data.get("hour_meter_end")
             checkin.closed_at = timezone.now()
             checkin.save(update_fields=("hour_meter_end", "closed_at"))
         except IntegrityError as exc:

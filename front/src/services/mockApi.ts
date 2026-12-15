@@ -221,7 +221,7 @@ export const mockApi: Api = {
         equipo: codigo,
         codigoEquipo: codigo,
         horometroInicial: horometroInicial === null ? "" : String(horometroInicial),
-        horometroFinal: "0",
+        horometroFinal: "",
         iniciadoEn: new Date().toISOString(),
         finalizadoEn: null,
         listaId: lista?.id ?? null,
@@ -233,11 +233,11 @@ export const mockApi: Api = {
     async cerrarCheckin(id, horometroFinal, _observacionGeneral) {
       const checkin = registros.checkins.find((c) => c.id === id);
       if (!checkin || checkin.finalizadoEn) throw new ApiError(400, { detail: ["El check-in no está abierto."] });
-      const final = Number(horometroFinal);
-      if (!Number.isFinite(final) || (checkin.horometroInicial && final < Number(checkin.horometroInicial))) {
+      const final = horometroFinal === null ? null : Number(horometroFinal);
+      if (final !== null && (!Number.isFinite(final) || (checkin.horometroInicial && final < Number(checkin.horometroInicial)))) {
         throw new ApiError(400, { horometroFinal: ["La lectura final debe ser igual o mayor a la inicial."] });
       }
-      checkin.horometroFinal = String(final);
+      checkin.horometroFinal = final === null ? "" : String(final);
       checkin.finalizadoEn = new Date().toISOString();
       registros.inspecciones.forEach((i) => { if (i.checkin === id) i.pendiente = false; });
       return esperar(conInspeccion(checkin));

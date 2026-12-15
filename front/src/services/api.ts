@@ -83,7 +83,7 @@ export type Api = {
     checkins(): Promise<CheckIn[]>;
     iniciarCheckin(codigo: string, horometroInicial: number | null): Promise<CheckIn>;
     /** Registra el horómetro final y cierra el uso del equipo. */
-    cerrarCheckin(id: number, horometroFinal: number, observacionGeneral?: string): Promise<CheckIn>;
+    cerrarCheckin(id: number, horometroFinal: number | null, observacionGeneral?: string): Promise<CheckIn>;
     equipo(codigo: string): Promise<Equipo>;
     listaParaEquipo(codigo: string): Promise<ListaOperativa>;
     inspeccionParaCheckin(checkin: CheckIn): Promise<ResultadoInspeccion | null>;
@@ -148,7 +148,7 @@ type ItemApi = { identifier: string; name: string; category: number; is_critical
 type CategoriaApi = { id: number; name: string; is_active: boolean };
 type EquipoApi = { identifier: string; plate: string; equipment_type: number; equipment_type_name: string; status: string; model: string; serial_number: string; year: number | null; hour_meter: string; last_modified_by: string | null; last_modified_at: string | null };
 type ListaApi = { identifier: string; name: string; version: number; equipment_types_detail: { id: number; name: string }[]; sections: { title: string; items: { identifier: string; text: string; is_critical: boolean }[] }[] };
-type CheckInApi = { id: number; equipment: string; equipment_code: string; hour_meter_start: string | null; hour_meter_end: string; checked_in_at: string; closed_at: string | null; checklist_id: string | null; inspection?: { id: number; status: string; global_result: string; es_critica: boolean; respuestas: number; total_items: number; completa: boolean } | null };
+type CheckInApi = { id: number; equipment: string; equipment_code: string; hour_meter_start: string | null; hour_meter_end: string | null; checked_in_at: string; closed_at: string | null; checklist_id: string | null; inspection?: { id: number; status: string; global_result: string; es_critica: boolean; respuestas: number; total_items: number; completa: boolean } | null };
 type InspeccionApi = { id: number; checkin: number | null; global_result: string; es_critica: boolean };
 type RegistroApi = { id: number; estado: string; performed_at: string };
 type EvidenciaApi = { id: number; record_type: TipoRegistroOperativo; record_id: number; url: string; file: string };
@@ -217,7 +217,7 @@ const aCheckIn = (c: CheckInApi): CheckIn => ({
   equipo: c.equipment,
   codigoEquipo: c.equipment_code,
   horometroInicial: c.hour_meter_start === null ? "" : String(c.hour_meter_start),
-  horometroFinal: String(c.hour_meter_end),
+  horometroFinal: c.hour_meter_end === null ? "" : String(c.hour_meter_end),
   iniciadoEn: c.checked_in_at,
   finalizadoEn: c.closed_at,
   listaId: c.checklist_id,
@@ -446,7 +446,7 @@ const httpApi: Api = {
     cerrarCheckin: async (id, horometroFinal, observacionGeneral) => aCheckIn(await http<CheckInApi>(
       "POST",
       `/inspections/checkins/${id}/close/`,
-      { hour_meter_end: horometroFinal, ...(observacionGeneral !== undefined ? { general_notes: observacionGeneral } : {}) },
+      { ...(horometroFinal === null ? {} : { hour_meter_end: horometroFinal }), ...(observacionGeneral !== undefined ? { general_notes: observacionGeneral } : {}) },
       { hour_meter_end: "horometroFinal", general_notes: "observacionGeneral" },
     )),
     equipo: async (codigo) => aEquipo(await http<EquipoApi>("GET", `/catalog/equipments/${encodeURIComponent(codigo)}/`)),

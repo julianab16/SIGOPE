@@ -38,6 +38,7 @@ export { ApiError };
 export type Api = {
   auth: {
     login(usuario: string, clave: string): Promise<Sesion>;
+    restaurar(): Promise<Sesion | null>;
     logout(): Promise<void>;
     cambiarClave(actual: string, nueva: string): Promise<void>;
   };
@@ -152,6 +153,7 @@ type CheckInApi = { id: number; equipment: string; equipment_code: string; hour_
 type InspeccionApi = { id: number; checkin: number | null; global_result: string; es_critica: boolean };
 type RegistroApi = { id: number; estado: string; performed_at: string };
 type EvidenciaApi = { id: number; record_type: TipoRegistroOperativo; record_id: number; url: string; file: string };
+type SessionUserApi = { username: string; full_name: string; role_name: string; is_admin: boolean; must_change_password: boolean; permissions: Record<string, NivelApi> };
 
 const MODULO_API: Record<Modulo, string> = {
   Inspecciones: "inspections",
@@ -356,12 +358,31 @@ const httpApi: Api = {
       access = s.access;
       refresh = s.refresh;
       const u = s.user;
-      return { token: s.access, nombre: u.full_name || u.username, usuario: u.username, rol: u.role_name, esAdmin: u.is_admin, debeCambiarClave: u.must_change_password, permisos: permisosSesion(u.permissions) };
+      const sesion: Sesion = { token: s.access, nombre: u.full_name || u.username, usuario: u.username, rol: u.role_name, esAdmin: u.is_admin, debeCambiarClave: u.must_change_password, permisos: permisosSesion(u.permissions) };
+      try { localStorage.setItem("sigope_sesion", JSON.stringify({ sesion, refresh: s.refresh })); } catch { /* La sesión seguirá activa mientras no se recargue la página. */ }
+      return sesion;
+    },
+    async restaurar() {
+      try {
+        const guardado = JSON.parse(localStorage.getItem("sigope_sesion") ?? "null") as { sesion: Sesion; refresh: string } | null;
+        if (!guardado?.sesion || !guardado.refresh) return null;
+        access = guardado.sesion.token;
+        refresh = guardado.refresh;
+        const u = await http<SessionUserApi>("GET", "/accounts/me/");
+        const sesion: Sesion = { token: access, nombre: u.full_name || u.username, usuario: u.username, rol: u.role_name, esAdmin: u.is_admin, debeCambiarClave: u.must_change_password, permisos: permisosSesion(u.permissions) };
+        localStorage.setItem("sigope_sesion", JSON.stringify({ sesion, refresh }));
+        return sesion;
+      } catch {
+        access = ""; refresh = "";
+        try { localStorage.removeItem("sigope_sesion"); } catch { /* Sin acceso a storage. */ }
+        return null;
+      }
     },
     async logout() {
       if (access) await http("POST", "/accounts/logout/", { refresh }).catch(() => undefined);
       access = refresh = "";
       rolesCache = [];
+      try { localStorage.removeItem("sigope_sesion"); } catch { /* Sin acceso a storage. */ }
     },
     cambiarClave: (actual, nueva) => http("POST", "/accounts/me/change-password/", { current_password: actual, new_password: nueva }, CAMPOS_CLAVE),
   },

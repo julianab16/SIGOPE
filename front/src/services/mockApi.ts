@@ -12,6 +12,7 @@ import {
   type ResultadoInspeccion,
   type RegistroOperativo,
   type SeveridadIncidente,
+  type Sesion,
   type TipoNovedad,
   type TipoRegistroOperativo,
 } from "../types";
@@ -73,14 +74,25 @@ export const mockApi: Api = {
       sesionActual = u.nombre;
       const permisos = db.roles.find((r) => r.nombre === u.rol)?.permisos
         ?? Object.fromEntries(MODULOS.map((m) => [m, "Sin acceso"])) as Record<Modulo, Nivel>;
-      return esperar({ token: "token-de-prueba", nombre: u.nombre, usuario: u.usuario, rol: u.rol, esAdmin: u.rol === "Administrador", debeCambiarClave: false, permisos });
+      const sesion: Sesion = { token: "token-de-prueba", nombre: u.nombre, usuario: u.usuario, rol: u.rol, esAdmin: u.rol === "Administrador", debeCambiarClave: false, permisos };
+      try { localStorage.setItem("sigope_sesion", JSON.stringify({ sesion })); } catch { /* Sin acceso a storage. */ }
+      return esperar(sesion);
     },
     async logout() {
       sesionActual = "";
+      try { localStorage.removeItem("sigope_sesion"); } catch { /* Sin acceso a storage. */ }
     },
     async cambiarClave(actual) {
       if (actual !== datos.CLAVE_PRUEBA) throw new ApiError(400, { actual: ["La contraseña actual no es correcta."] });
       await esperar(null);
+    },
+    async restaurar() {
+      try {
+        const guardado = JSON.parse(localStorage.getItem("sigope_sesion") ?? "null") as { sesion: Sesion } | null;
+        if (!guardado?.sesion) return null;
+        sesionActual = guardado.sesion.nombre;
+        return guardado.sesion;
+      } catch { return null; }
     },
   },
 

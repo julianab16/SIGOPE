@@ -23,6 +23,13 @@ class CheckInSerializer(serializers.ModelSerializer):
     equipment_code = serializers.CharField(source="equipment.identifier", read_only=True)
     checklist_id = serializers.SerializerMethodField()
     inspection = serializers.SerializerMethodField()
+    hour_meter_start = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=0,
+    )
 
     class Meta:
         model = EquipmentCheckIn
